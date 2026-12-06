@@ -1,7 +1,7 @@
 # ======================================================================
 # Docker Compose — 武理小精灵 生产部署（Qdrant 版）
 # 包含: nginx (SSL 反向代理) + backend (Express) + qdrant (向量库)
-# 文档存储: SQLite（挂载 volume backend-data）
+# 关系数据: MySQL（默认）。知识库与记忆键值仍在 SQLite（volume backend-data）
 # 向量检索: Qdrant 独立服务（唯一后端）
 # ======================================================================
 
@@ -43,13 +43,17 @@ services:
       - PROCESS_ROLE=api
       - JOB_RUNNER_ENABLED=false
       - JOB_SCHEDULER_ENABLED=false
-      - DATABASE_BACKEND=${DATABASE_BACKEND:-sqlite}
-      - DATABASE_URL=${DATABASE_URL:-}
+      - DATABASE_BACKEND=${DATABASE_BACKEND:-mysql}
+      - DATABASE_URL=${DATABASE_URL:-mysql://wut:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-wut_rag}}
       # 旧镜像不含 @qdrant/js-client-rest：通过 NODE_PATH 指向独立依赖目录，不动镜像自带 node_modules
       - NODE_PATH=/app/qdrant-deps/node_modules
     depends_on:
-      - qdrant
-      - redis
+      qdrant:
+        condition: service_started
+      redis:
+        condition: service_started
+      mysql:
+        condition: service_healthy
     volumes:
       - backend-data:/app/backend/data      # SQLite 数据库持久化（应用数据目录为 /app/backend/data，挂错会导致容器重建后读到空库）
       - uploads-data:/app/backend/uploads   # 上传文件临时目录
@@ -94,11 +98,15 @@ services:
       - PROCESS_ROLE=worker
       - JOB_RUNNER_ENABLED=true
       - JOB_SCHEDULER_ENABLED=true
-      - DATABASE_BACKEND=${DATABASE_BACKEND:-sqlite}
-      - DATABASE_URL=${DATABASE_URL:-}
+      - DATABASE_BACKEND=${DATABASE_BACKEND:-mysql}
+      - DATABASE_URL=${DATABASE_URL:-mysql://wut:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-wut_rag}}
     depends_on:
-      - qdrant
-      - redis
+      qdrant:
+        condition: service_started
+      redis:
+        condition: service_started
+      mysql:
+        condition: service_healthy
     volumes:
       - backend-data:/app/backend/data
       - uploads-data:/app/backend/uploads
@@ -115,18 +123,24 @@ services:
       - redis-data:/data
     restart: unless-stopped
 
-  postgres:
-    profiles: ["postgres"]
-    image: postgres:16-alpine
+  mysql:
+    image: mysql:8.4
     environment:
-      - POSTGRES_DB=${POSTGRES_DB:-wut_rag}
-      - POSTGRES_USER=${POSTGRES_USER:-wut}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?请在 deploy/.env.production 设置 POSTGRES_PASSWORD}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-wut_rag}
+      - MYSQL_USER=${MYSQL_USER:-wut}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?请在 deploy/.env.production 设置 MYSQL_PASSWORD}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD}}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:3306:3306"
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - mysql-data:/var/lib/mysql
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   # ---- Qdrant 向量数据库（独立服务） ----
   qdrant:
@@ -156,5 +170,5 @@ volumes:
     driver: local
   redis-data:
     driver: local
-  postgres-data:
+  mysql-data:
     driver: local

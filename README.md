@@ -28,7 +28,7 @@
 ### 工程能力
 
 - httpOnly JWT Cookie 鉴权，支持注册、登录、退出和修改密码。
-- SQLite WAL 持久化存储（唯一实现）。
+- 关系数据默认 MySQL：用户、会话、后台任务、附件元数据和反馈。知识库与记忆等键值仍留在 SQLite。没有 MySQL 时设 `DATABASE_BACKEND=sqlite`。PostgreSQL 已移除。
 - Qdrant 唯一向量后端。
 - Helmet、CORS 白名单、接口限流、用户配额、私有附件归属鉴权和上传文件 MIME 校验。
 - 隐私留存清理：后台任务按留存天数定期清除到期数据（RunEvent 回放日志默认 30 天，分享快照与会话默认不限期、可按站点合规要求开启）。
@@ -149,7 +149,7 @@ docId 由 `backend/src/utils/doc-id.js` 从 **(标题, 类别)** 确定性派生
 | --- | --- | --- |
 | `GET` | `/api/live` | 进程存活检查，不依赖外部服务 |
 | `GET` | `/api/ready` | 依赖就绪检查，供 Docker/部署探针使用 |
-| `GET` | `/api/health` | 详细依赖健康快照，包含 SQLite、Qdrant、Embedding、Reranker、LLM、决策模型和上传目录状态 |
+| `GET` | `/api/health` | 详细依赖健康快照。`storage` 为 `sqlite` 或 `mysql+sqlite`，并包含 Qdrant、Embedding、Reranker、LLM、决策模型和上传目录状态 |
 | `POST` | `/api/decision` | 登录用户调用 JEV 结构化决策模型（`state` + `questions`），返回逐问题答案与 Token 用量 |
 | `GET` | `/api/decision/status` | 决策模型可用性快照（不含密钥）；灰度未放量时 `available=false` 并带冷却剩余时间 |
 | `POST` | `/api/stream` | 主 SSE 会话接口 |
@@ -203,7 +203,10 @@ AI_API_KEY=your_api_key
 AI_BASE_URL=https://api.stepfun.com/v1
 AI_MODEL=step-3.7-flash
 JWT_SECRET=replace_with_a_long_random_secret
+DATABASE_URL=mysql://wut:change_me@localhost:3306/wut_rag
 ```
+
+关系库默认 MySQL。本地没有库时把 `DATABASE_BACKEND` 设为 `sqlite`。
 
 配置 Qdrant（唯一向量后端）：
 
@@ -211,10 +214,10 @@ JWT_SECRET=replace_with_a_long_random_secret
 QDRANT_URL=http://localhost:6333
 ```
 
-然后启动 Qdrant：
+然后启动 Qdrant 和 MySQL（Compose 会要求 `MYSQL_PASSWORD`）：
 
 ```bash
-docker compose -p wuli-elf up -d qdrant
+docker compose -p wuli-elf up -d qdrant mysql
 ```
 
 ### 启动开发环境
@@ -234,21 +237,22 @@ npm run dev
 - 前端：`http://localhost:5173`
 - 后端：`http://localhost:3000`
 - 健康检查：`http://localhost:3000/api/live`、`http://localhost:3000/api/ready`、`http://localhost:3000/api/health`
-- 后台任务：质量审计、Wiki 互链、上传清理和隐私留存使用 SQLite 持久化 Job，管理员可通过 `/api/metrics/jobs` 查看失败任务并重试。
-- 数据库迁移：服务启动时执行 `backend/src/db/migrations/` 中的版本化迁移；迁移失败会阻止服务启动，避免半升级状态接收流量。
-- 手动执行数据库迁移：`npm run db:migrate`。
-- 第二阶段运行模式：可配置 `REDIS_URL` 启用跨实例 Job 通知与短租约；容器部署时 API 与 Worker 分离，Worker 通过 `npm --prefix backend run worker` 执行后台任务。未配置 Redis 时保留 SQLite 单机兼容模式。
+- 后台任务：质量审计、Wiki 互链、上传清理和隐私留存写入后台 Job，默认落在 MySQL。管理员可通过 `/api/metrics/jobs` 查看失败任务并重试。
+- 数据库迁移：默认启动时执行 `backend/src/db/mysql-migrations/`，失败会阻止监听。SQLite 键值迁移仍执行 `backend/src/db/migrations/`。
+- 手动迁移：`npm --prefix backend run db:mysql:migrate`。从旧 SQLite 导入用户、会话、任务、附件元数据和反馈：`npm --prefix backend run db:sqlite:import-mysql`。`npm run db:migrate` 只跑 SQLite 键值迁移。
+- 第二阶段运行模式：可配置 `REDIS_URL` 启用跨实例 Job 通知与短租约；容器部署时 API 与 Worker 分离，Worker 通过 `npm --prefix backend run worker` 执行后台任务。未配置 Redis 时保持单机模式。
 
 容器部署的运行关系：
 
 ```text
-backend API  ── 写入 SQLite background_jobs / 通知 Redis
+backend API  ── 写入当前数据库的 background_jobs / 通知 Redis
 worker       ── 执行 Job、调度清理任务、使用 Redis lease 防止重复维护
 Redis        ── 跨实例通知与短租约（不是业务数据主库）
-SQLite       ── Job、会话等现阶段事实来源
+MySQL        ── 默认事实来源：用户、会话、Job、附件元数据、反馈
+SQLite       ── 知识库、百科、记忆、分享、配额等键值
 ```
 
-第三阶段已提供 PostgreSQL Repository 与导入工具。默认仍为 `DATABASE_BACKEND=sqlite`；切换前先执行 PostgreSQL schema migration 和 SQLite 导入，验证用户、会话、任务、附件元数据、反馈数量一致后，再将 `DATABASE_BACKEND=postgres` 灰度启用。
+未设置 `DATABASE_BACKEND` 时就是 MySQL，并且必须有 `DATABASE_URL`。从旧库切换时先导入再核对数量。只有显式 `DATABASE_BACKEND=sqlite` 才整库回到 SQLite。
 
 ## 常用命令
 
@@ -369,13 +373,14 @@ RAG 与 Agent 评测脚本位于 `scripts/rag-eval/`，主要数据集位于 `sc
 
 | 数据 | 默认实现 | 容器路径 / 持久化方式 |
 | --- | --- | --- |
-| 用户、会话、分享、反馈、配额 | SQLite WAL | `/app/backend/data/store.db`，`backend-data` volume |
+| 用户、会话、反馈、后台任务、附件元数据 | MySQL | `mysql-data` volume，连接串 `DATABASE_URL` |
 | 向量索引 | Qdrant 1.12.5 | `/qdrant/storage`，`qdrant-storage` volume |
-| 上传文件 | 本地目录 + SQLite 归属元数据 | `/app/backend/uploads`，`uploads-data` volume；聊天附件按用户/会话授权并默认 7 天过期 |
+| 知识库、百科、记忆、分享、配额 | SQLite WAL | `/app/backend/data/store.db`，`backend-data` volume |
+| 上传文件 | 本地目录 + MySQL 归属元数据 | `/app/backend/uploads`，`uploads-data` volume；聊天附件按用户/会话授权并默认 7 天过期 |
 | 知识库源文件 | `ragdata/` | 只读挂载到 `/app/ragdata` |
 | Embedding / Reranker 模型 | `.model-cache/` | 只读挂载到 `/app/.model-cache` |
 
-存储采用 SQLite WAL（`backend/data/store.db`），首次从旧版升级时可自动迁移旧版 `store.json` 数据。
+关系数据默认在 MySQL。SQLite WAL（`backend/data/store.db`）继续保存知识库、百科、记忆、分享和配额，首次从旧版升级时可自动迁移旧版 `store.json`。`DATABASE_BACKEND=sqlite` 时，用户和会话也回到这一个文件。
 
 `ragdata/` 只是部署时挂载的源文件目录，不会自动导入 SQLite，也不会自动写入或刷新 Qdrant。新增或更新知识库资料时，请通过管理端上传接口写入文档库；若文档列表存在但状态不是“可检索”，修复向量服务后重启后端（向量库就绪流程会自动重建索引），或运行 `node scripts/maintenance/rebuild-vectors.js` 手动重建。
 
@@ -454,7 +459,7 @@ cp deploy/.env.production.example deploy/.env.production
 # 编辑 deploy/.env.production，至少设置 AI_API_KEY、JWT_SECRET、CORS_ORIGIN、ADMIN_PASSWORD
 
 docker compose -p wuli-elf config --quiet
-docker compose -p wuli-elf up -d qdrant backend
+docker compose -p wuli-elf up -d qdrant mysql backend
 docker compose -p wuli-elf ps
 curl http://127.0.0.1:3000/api/live
 curl http://127.0.0.1:3000/api/ready

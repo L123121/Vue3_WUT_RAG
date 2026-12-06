@@ -14,6 +14,9 @@ export default defineConfig({
     include: ['backend/__tests__/**/*.test.js'],
     exclude: integrationTests,
     environment: 'node',
+    env: {
+      DATABASE_BACKEND: 'sqlite',
+    },
     pool: 'forks',
     maxWorkers: 2,
     testTimeout: 30000,

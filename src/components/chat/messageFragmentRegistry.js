@@ -31,11 +31,8 @@ const registry = Object.freeze({
   },
   [MESSAGE_FRAGMENT_TYPES.PROCESS_CARD]: {
     component: ProcessCard,
-    props: ({ message, isStreaming, isError }) => ({
+    props: ({ message }) => ({
       card: message.processCard,
-      messageId: message.id || '',
-      sources: message.evidence?.sources?.length ? message.evidence.sources : (message.sources || []),
-      disabled: isStreaming || isError || message.faithfulnessGate?.action === 'block',
     }),
   },
   [MESSAGE_FRAGMENT_TYPES.EVIDENCE]: {

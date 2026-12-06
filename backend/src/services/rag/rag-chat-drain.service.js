@@ -54,7 +54,7 @@ async function drainChat(svc, message, history = [], options = {}) {
       }
     }
   } catch (err) {
-    if (err.code === 'INCOMPLETE_STREAM') throw err;
+    if (err.name === 'AbortError' || ['INCOMPLETE_STREAM', 'AI_NOT_CONFIGURED', 'AI_GENERATION_FAILED', 'AI_DEMO_MODE'].includes(err.code)) throw err;
     const tracer = svc._createTracer(message, options);
     tracer.markFallback('rag_pipeline_error');
     svc._recordTraceStage(tracer, 'rag_pipeline', Date.now(), false, {}, err);

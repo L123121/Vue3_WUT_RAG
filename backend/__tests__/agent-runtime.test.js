@@ -165,7 +165,7 @@ describe('审批与权限中心', () => {
     const policy = coordinator.policy;
     expect((await policy.decide('unknown', await principal('alice'))).effect).toBe('deny');
     expect((await policy.decide('python_execute', await principal('admin'))).effect).toBe('deny');
-    await expect(policy.update(await principal('admin'), { tool: 'python_execute', effect: 'allow', roles: ['admin'], version: 0 })).rejects.toMatchObject({ code: 'SANDBOX_REQUIRED' });
+    await expect(policy.update(await principal('admin'), { tool: 'python_execute', effect: 'allow', roles: ['admin'], version: 0 })).rejects.toThrow(/工具策略参数无效/);
     await expect(policy.update(await principal('admin'), { tool: 'save_research_brief', effect: 'allow', roles: ['user'], version: 0 })).rejects.toMatchObject({ code: 'APPROVAL_REQUIRED' });
     await expect(policy.update(await principal('alice'), {})).rejects.toMatchObject({ status: 403 });
   });

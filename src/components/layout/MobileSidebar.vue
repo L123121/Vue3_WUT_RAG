@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onUnmounted } from 'vue';
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import Sidebar from './Sidebar.vue';
 
 const props = defineProps({
@@ -8,6 +8,9 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue']);
 
+const panelRef = ref(null);
+let previouslyFocused = null;
+
 const close = () => emit('update:modelValue', false);
 
 const handleKeydown = (e) => {
@@ -15,6 +18,19 @@ const handleKeydown = (e) => {
     close();
   }
 };
+
+// 焦点管理：打开时移入面板（读屏与键盘用户可感知抽屉出现），
+// 关闭时归还焦点到触发按钮，避免焦点落在被 Teleport 移除的节点上
+watch(() => props.modelValue, async (open) => {
+  if (open) {
+    previouslyFocused = document.activeElement;
+    await nextTick();
+    panelRef.value?.focus();
+  } else if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+    previouslyFocused.focus();
+    previouslyFocused = null;
+  }
+});
 
 onMounted(() => document.addEventListener('keydown', handleKeydown));
 onUnmounted(() => document.removeEventListener('keydown', handleKeydown));
@@ -30,11 +46,19 @@ onUnmounted(() => document.removeEventListener('keydown', handleKeydown));
         <!-- 遮罩层 -->
         <div
           class="absolute inset-0 bg-black/40 backdrop-blur-sm"
+          aria-hidden="true"
           @click.self="close"
         />
 
         <!-- 侧边栏面板 -->
-        <div class="absolute top-0 left-0 h-full w-72 max-w-[85vw] shadow-2xl drawer-panel">
+        <div
+          ref="panelRef"
+          role="dialog"
+          aria-modal="true"
+          aria-label="导航菜单"
+          tabindex="-1"
+          class="absolute top-0 left-0 h-full w-72 max-w-[85vw] shadow-2xl outline-none drawer-panel"
+        >
           <Sidebar />
         </div>
       </div>

@@ -122,6 +122,33 @@ describe('useStreaming 状态机', () => {
     expect(msgText(store)).toBe('hello');
   });
 
+  it('半截回答失败后保留已收到内容并明确标记未完成', async () => {
+    const store = setup();
+    const promise = api.sendMessage('怎么办理');
+    const cb = capturedCallbacks();
+    cb.onChunk('只生成了一部分');
+    cb.onError(Object.assign(new Error('provider failed'), { code: 'AI_GENERATION_FAILED' }));
+    await promise;
+    expect(msgText(store)).toContain('只生成了一部分');
+    expect(msgText(store)).toContain('回答未完成');
+    expect(msgText(store)).toContain('不代表资料不足');
+    expect(modelMessage(store).isError).toBe(true);
+    expect(store.conversations[0].messages.find(m => m.role === 'user').canRetry).toBe(true);
+  });
+
+  it('通过真实 run.failed 事件展示缺配置提示，不提供无效重试', async () => {
+    const store = setup();
+    const promise = api.sendMessage('怎么办理');
+    const cb = capturedCallbacks();
+    const options = capturedOptions();
+    cb.onEvent({ v: 1, runId: options.runId, attempt: 0, seq: 1, type: 'run.failed', data: { code: 'AI_NOT_CONFIGURED', message: '服务未配置' } });
+    await promise;
+    expect(msgText(store)).toContain('联系管理员');
+    expect(msgText(store)).not.toContain('连接服务器失败');
+    expect(modelMessage(store).isError).toBe(true);
+    expect(store.conversations[0].messages.find(m => m.role === 'user').canRetry).toBe(false);
+  });
+
   it('onDone 后再次触发 onError 不会二次收敛(resolved 唯一性)', async () => {
     const store = setup();
     const promise = api.sendMessage('你好');

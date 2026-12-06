@@ -66,7 +66,7 @@ function applyRoutes(app, chatLimiter) {
       },
       // JEV 结构化决策模型：只暴露无密钥快照，灰度未放量时 available=false
       decision_model: decisionModel?.getAvailability?.() || { provider: 'jev', available: false, status: 'disabled' },
-      storage: 'sqlite',
+      storage: config.database?.backend === 'mysql' ? 'mysql+sqlite' : 'sqlite',
       retrieval: { embedding: getEmbeddingHealth() },
     });
   });

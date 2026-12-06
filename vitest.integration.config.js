@@ -12,6 +12,9 @@ export default defineConfig({
       'backend/__tests__/rag-pipeline.e2e.test.js',
     ],
     environment: 'node',
+    env: {
+      DATABASE_BACKEND: 'sqlite',
+    },
     pool: 'forks',
     maxWorkers: 1,
     testTimeout: 30000,

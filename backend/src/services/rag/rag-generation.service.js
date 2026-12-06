@@ -7,6 +7,13 @@ const { buildFollowups } = require('./rag-followups.service');
 const faithfulnessGate = require('./faithfulness-gate.service');
 const { buildEvidenceReport, revisionOf } = require('../campus/evidence.service');
 
+function generationError(error) {
+  if (error.name === 'AbortError' || ['INCOMPLETE_STREAM', 'AI_NOT_CONFIGURED', 'AI_DEMO_MODE'].includes(error.code)) return error;
+  return Object.assign(new Error('问答生成服务暂时不可用，请稍后重试或联系管理员。这不代表资料不足。', { cause: error }), {
+    code: 'AI_GENERATION_FAILED', status: 503, retryable: error.retryable !== false,
+  });
+}
+
 function answerEvidence(reply, card, pipeline, gate) {
   if (gate?.action === 'block') return null;
   const sources = (pipeline.evidenceSources || []).filter(source => (
@@ -37,8 +44,8 @@ function buildPrompt(svc, message, context) {
 }
 
 /**
- * 非流式生成（localSearchChat 路径）：生成失败不降级纯 LLM，
- * 以拒答文案收尾（RAG 内部自带降级语义）；grounding 校验同在此处旁路完成。
+ * 非流式生成（localSearchChat 路径）：服务故障上抛，空上下文返回资料不足提示；
+ * 正常回答再执行 grounding 校验，演示内容不参与证据判断。
  *
  * @returns {Promise<{ reply: string, aiLatency: number, llmUsage: Object|null,
  *   llmModel: string, processCard: Object|null, grounding: Object|null }>}
@@ -54,6 +61,7 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
     try {
       const { prompt, isProcess } = buildPrompt(svc, message, pipeline.context);
       const llmResult = await svc.aiService.getCompletion(prompt, history, options);
+      if (llmResult.isMock) throw Object.assign(new Error(llmResult.content), { code: 'AI_DEMO_MODE', status: 503, retryable: false });
       aiLatency = Date.now() - aiStart;
       svc._recordTraceStage(tracer, 'llm', aiStart, true, {
         model: config.ai.model || config.DEFAULT_AI_MODEL,
@@ -68,7 +76,7 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
     } catch (err) {
       aiLatency = svc._recordTraceStage(tracer, 'llm', aiStart, false, { model: config.ai.model || config.DEFAULT_AI_MODEL }, err);
       logEvent('warn', 'rag_generation_failed', { error: err.message });
-      reply = svc._buildNoReliableSourcesReply();
+      throw generationError(err);
     }
   } else {
     reply = svc._buildNoReliableSourcesReply();
@@ -101,9 +109,8 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
 }
 
 /**
- * 流式生成（chatStream 路径，通过 yield* 委托，事件契约与拆分前一致）：
- * RAG 上下文流式生成 → 中途失败守卫（已输出内容时礼貌收尾，避免
- * "半截 RAG 回答 + 完整纯 LLM 回答"拼接重发）→ 无内容时降级纯 LLM 重流。
+ * 流式生成（chatStream 路径，通过 yield* 委托）：
+ * 始终保留 RAG 上下文，服务失败或输出中断交给上层以失败终态收敛。
  */
 async function* streamAnswer(svc, { message, history, options, pipeline, tracer, totalStart, pipelineMeta }) {
   // 流式生成
@@ -114,6 +121,7 @@ async function* streamAnswer(svc, { message, history, options, pipeline, tracer,
 
   try {
     for await (const chunk of svc.aiService.getCompletionStream(enhancedPrompt, history, { signal: options.signal })) {
+      if (chunk.isMock) throw Object.assign(new Error(chunk.content || '【演示模式】当前未生成真实回答。'), { code: 'AI_DEMO_MODE', status: 503, retryable: false });
       if (chunk.done) {
         metrics.recordLatency('ai', Date.now() - aiStart);
         svc._recordTraceStage(tracer, 'llm', aiStart, true, {
@@ -194,65 +202,13 @@ async function* streamAnswer(svc, { message, history, options, pipeline, tracer,
       yield { type: 'content', content: chunk.content, done: false };
     }
   } catch (err) {
-    if (err.code === 'INCOMPLETE_STREAM') throw err;
-    tracer?.markFallback('rag_pipeline_error');
+    const failure = generationError(err);
     svc._recordTraceStage(tracer, 'llm', aiStart, false, { model: config.ai.model || config.DEFAULT_AI_MODEL }, err);
-    logEvent('warn', 'rag_stream_fallback', { error: err.message });
-    if (fullReply) {
-      // 已输出部分内容：降级重发会让用户看到 "半截 RAG 回答 + 完整纯 LLM 回答" 拼接。
-      // 保持已有内容礼貌收尾（同 agent 收尾失败的处理模式）
-      metrics.recordLatency('total', Date.now() - totalStart);
-      svc._recordTraceStage(tracer, 'total', totalStart, true, {
-        usedRag: true,
-        matchedDocs: pipeline.sources.length,
-        retrievedChunks: pipeline.topChunks.length,
-      });
-      tracer?.finish({
-        usedRag: true,
-        usedParentChild: true,
-        matchedDocs: pipeline.sources.length,
-        retrievedChunks: pipeline.topChunks.length,
-        fallbackReason: 'rag_pipeline_error',
-      });
-      yield { type: 'trace', trace: tracer.toSummary() };
-      yield { type: 'content', content: '', done: true, pipeline: pipelineMeta() };
-      return;
-    }
-  }
-
-  // 流式生成失败时降级:纯 LLM 无 RAG 上下文
-  const aiStart2 = Date.now();
-  let fallbackOutputChars = 0;
-  try {
-    for await (const chunk of svc.aiService.getCompletionStream(message, history, { signal: options.signal })) {
-      if (chunk.done) {
-        metrics.recordLatency('ai', Date.now() - aiStart2);
-        svc._recordTraceStage(tracer, 'llm', aiStart2, true, {
-          model: config.ai.model || config.DEFAULT_AI_MODEL,
-          stream: true,
-          outputChars: fallbackOutputChars,
-          usage: chunk.usage || null,
-        });
-        if (chunk.usage) {
-          yield { type: 'usage', usage: chunk.usage };
-        }
-        metrics.recordLatency('total', Date.now() - totalStart);
-        metrics.recordRagQuery({ usedRag: false, usedParentChild: false });
-        svc._recordTraceStage(tracer, 'total', totalStart, true, { usedRag: false });
-        tracer.finish({ usedRag: false, usedParentChild: false });
-        yield { type: 'trace', trace: tracer.toSummary() };
-        yield { type: 'content', content: '', done: true, pipeline: pipelineMeta() };
-        return;
-      }
-      fallbackOutputChars += (chunk.content || '').length;
-      yield { type: 'content', content: chunk.content, done: false };
-    }
-  } catch (err) {
-    svc._recordTraceStage(tracer, 'llm', aiStart2, false, { model: config.ai.model || config.DEFAULT_AI_MODEL, stream: true }, err);
-    svc._recordTraceStage(tracer, 'total', totalStart, false, { usedRag: false }, err);
-    tracer.markError(err);
-    tracer.finish({ usedRag: false, usedParentChild: false });
-    throw err;
+    svc._recordTraceStage(tracer, 'total', totalStart, false, { usedRag: true }, err);
+    logEvent('warn', 'rag_generation_stream_failed', { error: err.message, code: failure.code });
+    tracer?.markError?.(failure);
+    tracer?.finish?.({ usedRag: true, usedParentChild: true, outputChars });
+    throw failure;
   }
 }
 

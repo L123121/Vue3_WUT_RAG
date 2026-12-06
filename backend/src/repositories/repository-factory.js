@@ -1,19 +1,19 @@
 'use strict';
 
-const { isPostgresEnabled } = require('../db/postgres.service');
-const { createPostgresRepositories } = require('./postgres.repositories');
+const { isMysqlEnabled } = require('../db/mysql.service');
+const { createMysqlRepositories } = require('./mysql.repositories');
 
 let repositories = null;
 
 function getRepositories(options = {}) {
   if (options.repositories) return options.repositories;
-  if (!isPostgresEnabled()) return null;
-  if (!repositories) repositories = createPostgresRepositories(options);
+  if (!isMysqlEnabled()) return null;
+  if (!repositories) repositories = createMysqlRepositories(options);
   return repositories;
 }
 
 function getRepositoryBackend() {
-  return isPostgresEnabled() ? 'postgres' : 'sqlite';
+  return isMysqlEnabled() ? 'mysql' : 'sqlite';
 }
 
 function resetRepositoriesForTests() { repositories = null; }

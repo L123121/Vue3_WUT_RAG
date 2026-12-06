@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyCitationBadges, citationTarget } from '../utils/citations.js';
+import { applyCitationBadges, citationTarget, citationSourceDetails } from '../utils/citations.js';
 
 const sources = [
   { title: '校园指南', snippet: '图书馆开放时间为早上 8 点' },
@@ -64,5 +64,34 @@ describe('citationTarget', () => {
   it('无 snippet 或全标点时不带关键词', () => {
     expect(citationTarget({ id: 'doc_4', snippet: '—— ' })).toEqual({ docId: 'doc_4', q: '' });
     expect(citationTarget({ id: 'doc_5' })).toEqual({ docId: 'doc_5', q: '' });
+  });
+});
+
+describe('citationSourceDetails', () => {
+  const now = Date.parse('2026-10-30T12:00:00+08:00');
+
+  it('shows a website without claiming it is official or verified', () => {
+    const details = citationSourceDetails({ sourceUrl: 'https://example.edu/notice', reviewState: 'published', scope: '南湖校区' }, now);
+    expect(details.url).toBe('https://example.edu/notice');
+    expect(details.hostname).toBe('example.edu');
+    expect(details.status).toBe('库内已发布，仍需核对原文');
+    expect(details.facts).toContainEqual(['适用范围', '南湖校区']);
+  });
+
+  it.each(['javascript:alert(1)', 'data:text/html,hello', '//example.edu', 'https://user:password@example.edu'])('rejects unsafe source link %s', sourceUrl => {
+    expect(citationSourceDetails({ sourceUrl }).url).toBe('');
+  });
+
+  it('distinguishes demonstration, changed, expired and future sources', () => {
+    expect(citationSourceDetails({ simulated: true, reviewState: 'published' }, now).status).toContain('演示资料');
+    expect(citationSourceDetails({ reviewState: 'stale' }, now).status).toContain('已变更');
+    expect(citationSourceDetails({ effectiveUntil: '2026-10-29' }, now).status).toContain('超过');
+    expect(citationSourceDetails({ effectiveFrom: '2026-10-31' }, now).status).toContain('尚未');
+    expect(citationSourceDetails({ effectiveUntil: '2026-10-30' }, now).status).not.toContain('超过');
+  });
+
+  it('does not invent a date or verified status for missing or invalid metadata', () => {
+    expect(citationSourceDetails()).toEqual({ url: '', hostname: '', status: '待核查资料', facts: [] });
+    expect(citationSourceDetails({ publishedAt: 'invalid', effectiveUntil: 'invalid' }, now).facts).toEqual([]);
   });
 });

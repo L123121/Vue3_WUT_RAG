@@ -14,6 +14,7 @@ let base;
 let coordinator;
 
 beforeEach(async () => {
+  vi.stubEnv('AGENT_RUNTIME_ENABLED', 'true');
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-api-'));
   store = new AgentRuntimeStore({ backend: 'sqlite', dbPath: path.join(directory, 'state.db') });
   coordinator = new RunCoordinator({ store, principal: async id => ({ id, role: id === 'admin' ? 'admin' : 'user', approved: true }) });
@@ -71,7 +72,7 @@ describe('持久Agent API访问边界', () => {
     const privateCatalog = (await (await request('/tools')).json()).data;
     expect(privateCatalog.history).toEqual([]);
     expect(privateCatalog.tools.find(tool => tool.name === 'search_published_sources').rule.effect).toBe('deny');
-    expect((await request('/tools/policy', { method: 'PUT', user: 'admin', role: 'admin', body: { ...body, tool: 'shell_execute', effect: 'allow', version: 1 } })).status).toBe(403);
+    expect((await request('/tools/policy', { method: 'PUT', user: 'admin', role: 'admin', body: { ...body, tool: 'shell_execute', effect: 'allow', version: 1 } })).status).toBe(400);
   });
 
   it('关闭开关后禁止启动和恢复，但仍可查询和取消', async () => {

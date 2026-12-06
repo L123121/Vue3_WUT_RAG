@@ -3,7 +3,7 @@
 require('dotenv').config();
 const config = require('./config');
 const { runMigrations } = require('./db/migration-runner');
-const { isPostgresEnabled, runPostgresMigrations, closePostgres } = require('./db/postgres.service');
+const { isMysqlEnabled, runMysqlMigrations, closeMysql } = require('./db/mysql.service');
 const { logEvent } = require('./services/observability/observability.service');
 const { getRedisRuntime } = require('./services/runtime/redis-runtime.service');
 const { getObjectStorage } = require('./services/storage/object-storage.service');
@@ -15,7 +15,7 @@ const { startSpillCleanup, stopSpillCleanup } = require('./services/conversation
 
 async function startWorker() {
   runMigrations();
-  if (isPostgresEnabled()) await runPostgresMigrations();
+  if (isMysqlEnabled()) await runMysqlMigrations();
   registerDefaultJobHandlers();
   void getRedisRuntime().probe();
   void getObjectStorage().probe?.();
@@ -24,7 +24,8 @@ async function startWorker() {
   require('./services/campus/source-radar-scheduler.service').startSourceRadarScheduler();
   startSpillCleanup();
   startJobRunner();
-  if (process.env.AGENT_RUNTIME_ENABLED !== 'false') require('./services/agent-runtime/run-worker.service').startAgentRunWorker();
+  // 持久任务只在 worker 里跑。聊天 SSE 不进入 agent_runs。
+  if (process.env.AGENT_RUNTIME_ENABLED === 'true') require('./services/agent-runtime/run-worker.service').startAgentRunWorker();
   logEvent('info', 'worker_started', {
     role: config.runtime?.role || 'worker',
     queueBackend: config.jobs?.queueBackend || 'sqlite',
@@ -44,7 +45,7 @@ async function shutdown(signal) {
   await require('./services/agent-runtime/run-worker.service').stopAgentRunWorker();
   require('./services/agent-runtime/runtime-store.service').getAgentRuntimeStore().close();
   await closeJobStore();
-  await closePostgres();
+  await closeMysql();
   process.exit(0);
 }
 

@@ -2,6 +2,7 @@
 
 const { AiService } = require("../llm/ai.service");
 const { logEvent } = require("../observability/observability.service");
+const config = require("../../config");
 
 /**
  * IntentRouter — 意图识别与自动路由层（V2.0）
@@ -147,19 +148,21 @@ class IntentRouter {
   async classify(message) {
     try {
       const prompt = CLASSIFICATION_PROMPT.replace("{message}", String(message || ""));
+      // 超时走 config（此前 15000 在同一函数里硬编码了三处，改配置会漂移）
+      const timeoutMs = config.rag?.intentClassifyTimeoutMs || 15000;
       let timer;
-      const classifyPromise = this.aiService.getCompletion(prompt, [], { timeout: 15000, retries: 0 });
+      const classifyPromise = this.aiService.getCompletion(prompt, [], { timeout: timeoutMs, retries: 0 });
       // 超时胜出后 classifyPromise 不再被 race 观察，须吞掉迟到的 rejection 防击穿进程
       classifyPromise.catch(() => {});
       const response = await Promise.race([
         classifyPromise,
         new Promise((resolve) => {
-          timer = setTimeout(() => resolve({ content: "", _timeout: true }), 15000);
+          timer = setTimeout(() => resolve({ content: "", _timeout: true }), timeoutMs);
         }),
       ]);
       clearTimeout(timer);
       if (response._timeout) {
-        logEvent("warn", "intent_classify_timeout", { timeoutMs: 15000 });
+        logEvent("warn", "intent_classify_timeout", { timeoutMs });
         return this._fallbackRoute(message);
       }
 

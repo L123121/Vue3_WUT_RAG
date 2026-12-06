@@ -25,6 +25,23 @@ if (!process.env.VITEST) {
 // 10+ 个文件里，改默认模型要全局搜替换，漏一处就会出现"同一进程两种模型口径"
 const DEFAULT_AI_MODEL = 'step-3.7-flash';
 
+/**
+ * 数值环境变量解析（单一入口）：
+ * - 非法值（'abc'）回退默认值——此前 `parseFloat(x || d)` 会把 NaN 静默传播进打分链路
+ * - 合法的 0 被保留——此前 `parseInt(x, 10) || N` 会把 0 吞成默认值
+ *   （如 QUOTA_ANONYMOUS_LIMIT=0 想关闭匿名配额，结果静默变回 20）
+ * - 可选 min/max clamp，防止离谱值（topK=99999 一次检索打爆内存）
+ * 默认行为与旧写法一致：未设置 → fallback。
+ */
+const numberEnv = (raw, fallback, { min, max, integer = false } = {}) => {
+  const value = typeof raw === 'number' ? raw : Number.parseFloat(raw);
+  if (!Number.isFinite(value)) return fallback;
+  let out = integer ? Math.trunc(value) : value;
+  if (min !== undefined && out < min) out = min;
+  if (max !== undefined && out > max) out = max;
+  return out;
+};
+
 module.exports = {
   DEFAULT_AI_MODEL,
   // AI 模型服务（OpenAI-compatible API）
@@ -101,9 +118,9 @@ module.exports = {
     model: process.env.EMBEDDING_MODEL || 'Xenova/bge-small-zh-v1.5',
     cacheDir: process.env.EMBEDDING_CACHE_DIR || path.resolve(__dirname, '../../../.model-cache'),
     localFilesOnly: process.env.EMBEDDING_LOCAL_FILES_ONLY !== 'false',
-    sparseDim: parseInt(process.env.EMBEDDING_SPARSE_DIM, 10) || 250002,
+    sparseDim: numberEnv(process.env.EMBEDDING_SPARSE_DIM, 250002, { min: 1, integer: true }),
     // 单次送入 ONNX 的批大小：逐条推理会重复摊模型固定开销，真实批量可提升索引吞吐数倍
-    batchSize: parseInt(process.env.EMBEDDING_BATCH_SIZE, 10) || 16,
+    batchSize: numberEnv(process.env.EMBEDDING_BATCH_SIZE, 16, { min: 1, max: 256, integer: true }),
     // BGE-zh v1.5 是 s2p 非对称检索模型：查询侧需加指令前缀、文档侧不加。
     // 置 false 可让查询与文档走同一编码路径，用于 A/B 对比前缀收益（索引无需重建）
     queryInstructionEnabled: process.env.EMBEDDING_QUERY_INSTRUCTION !== 'false',
@@ -121,9 +138,9 @@ module.exports = {
     qdrantUrl: process.env.QDRANT_URL || 'http://localhost:6333',
     qdrantApiKey: process.env.QDRANT_API_KEY || '',
     collectionName: process.env.QDRANT_COLLECTION || 'wuli_elf_chunks',
-    // 混合检索权重（dense/sparse 通道加权融合）
-    vectorWeight: Number.parseFloat(process.env.RAG_VECTOR_WEIGHT || '0.6'),
-    sparseWeight: Number.parseFloat(process.env.RAG_SPARSE_WEIGHT || '0.4'),
+    // 混合检索权重（dense/sparse 通道加权融合）：0 是合法值（纯单通道检索）
+    vectorWeight: numberEnv(process.env.RAG_VECTOR_WEIGHT, 0.6, { min: 0, max: 1 }),
+    sparseWeight: numberEnv(process.env.RAG_SPARSE_WEIGHT, 0.4, { min: 0, max: 1 }),
     // 融合前通道内归一化：sparse IDF 点积原始分（可达数十）量级远大于 dense 余弦（≤1），
     // 不归一化时 0.6/0.4 权重形同虚设（稠密通道被淹没）。RAG_FUSION_NORM=false 回退原始行为
     fusionNorm: process.env.RAG_FUSION_NORM !== 'false',
@@ -136,18 +153,18 @@ module.exports = {
   docSanitize: {
     enabled: process.env.DOC_SANITIZE_ENABLED !== 'false',
     // [UNK]/乱码字符占比超过 warn 阈值记告警，超过 reject 阈值拒绝入库
-    warnUnkRatio: Number.parseFloat(process.env.DOC_SANITIZE_WARN_UNK_RATIO || '0.03'),
-    rejectUnkRatio: Number.parseFloat(process.env.DOC_SANITIZE_REJECT_UNK_RATIO || '0.15'),
+    warnUnkRatio: numberEnv(process.env.DOC_SANITIZE_WARN_UNK_RATIO, 0.03, { min: 0, max: 1 }),
+    rejectUnkRatio: numberEnv(process.env.DOC_SANITIZE_REJECT_UNK_RATIO, 0.15, { min: 0, max: 1 }),
   },
   // 页眉页脚清洗（规则法正则 + 位置法跨页重复行检测，入库前一次完成）
   docClean: {
     enabled: process.env.DOC_CLEAN_ENABLED !== 'false',
     // 位置法：\f 分页数达到该值才启用（页太少无重复性证据）
-    minPagesForPosition: parseInt(process.env.DOC_CLEAN_MIN_PAGES, 10) || 3,
+    minPagesForPosition: numberEnv(process.env.DOC_CLEAN_MIN_PAGES, 3, { min: 1, integer: true }),
     // 页眉/页脚候选行需出现的页数占比
-    repeatRatio: Number.parseFloat(process.env.DOC_CLEAN_REPEAT_RATIO || '0.3'),
+    repeatRatio: numberEnv(process.env.DOC_CLEAN_REPEAT_RATIO, 0.3, { min: 0, max: 1 }),
     // 每页顶部/底部各考察的非空行数
-    zoneLines: parseInt(process.env.DOC_CLEAN_ZONE_LINES, 10) || 3,
+    zoneLines: numberEnv(process.env.DOC_CLEAN_ZONE_LINES, 3, { min: 1, integer: true }),
   },
   // 文本归一化（字符级去脏 + 断行合并）：全角字母数字转半角、空白/BOM/控制字符、
   // 乱码 [UNK] 占位；硬断行 \n 换空格拼接（带结构行保护）。false 时两步全关
@@ -180,10 +197,11 @@ module.exports = {
   // 会话与分享快照属用户内容，默认 0（不自动删除）以免破坏用户预期，站点有合规要求时显式开启；
   // RunEvent 回放日志属运维诊断数据，默认 30 天到期清理。
   privacy: {
-    runEventLogRetentionDays: parseInt(process.env.RUN_EVENT_LOG_RETENTION_DAYS, 10) || 30,
-    shareSnapshotRetentionDays: parseInt(process.env.SHARE_SNAPSHOT_RETENTION_DAYS, 10) || 0,
-    conversationRetentionDays: parseInt(process.env.CONVERSATION_RETENTION_DAYS, 10) || 0,
-    sweepIntervalMs: parseInt(process.env.PRIVACY_SWEEP_INTERVAL_MS, 10) || 24 * 60 * 60 * 1000,
+    // 留存天数 0 = 不限期（此前 parseInt||N 会把 0 吞成默认值，"想永久保留"被静默覆盖）
+    runEventLogRetentionDays: numberEnv(process.env.RUN_EVENT_LOG_RETENTION_DAYS, 30, { min: 0, integer: true }),
+    shareSnapshotRetentionDays: numberEnv(process.env.SHARE_SNAPSHOT_RETENTION_DAYS, 0, { min: 0, integer: true }),
+    conversationRetentionDays: numberEnv(process.env.CONVERSATION_RETENTION_DAYS, 0, { min: 0, integer: true }),
+    sweepIntervalMs: numberEnv(process.env.PRIVACY_SWEEP_INTERVAL_MS, 24 * 60 * 60 * 1000, { min: 60000, integer: true }),
   },
   // 文档内容去重（sha256 归一化哈希）：重复上传直接返回已有文档，不再产生重复向量
   document: {
@@ -194,32 +212,32 @@ module.exports = {
   // RAG 检索链路配置
   rag: {
     hybridSearchEnabled: process.env.RAG_HYBRID_SEARCH !== 'false',
-    searchTopK: parseInt(process.env.RAG_VECTOR_TOP_K, 10) || 50,
-    rerankTopK: parseInt(process.env.RAG_RERANK_TOP_K, 10) || 10,
+    searchTopK: numberEnv(process.env.RAG_VECTOR_TOP_K, 50, { min: 1, max: 200, integer: true }),
+    rerankTopK: numberEnv(process.env.RAG_RERANK_TOP_K, 10, { min: 1, max: 100, integer: true }),
     // cross-encoder 精排开关：小内存机器（2G）可关——融合归一化修复后排序
     // 不再依赖 reranker，关闭可省约 300MB 内存与单次 ~2s 延迟，排序精度略降
     rerankEnabled: process.env.RAG_RERANK_ENABLED !== 'false',
-    maxContextLength: parseInt(process.env.RAG_MAX_CONTEXT_LENGTH, 10) || 6000,
-    minSourceScore: Number.parseFloat(process.env.RAG_MIN_SOURCE_SCORE || '0.03'),
-    vectorWeight: Number.parseFloat(process.env.RAG_VECTOR_WEIGHT || '0.6'),
-    rrfK: parseInt(process.env.RAG_RRF_K, 10) || 60,
+    maxContextLength: numberEnv(process.env.RAG_MAX_CONTEXT_LENGTH, 6000, { min: 100, max: 200000, integer: true }),
+    minSourceScore: numberEnv(process.env.RAG_MIN_SOURCE_SCORE, 0.03, { min: 0, max: 1 }),
+    vectorWeight: numberEnv(process.env.RAG_VECTOR_WEIGHT, 0.6, { min: 0, max: 1 }),
+    rrfK: numberEnv(process.env.RAG_RRF_K, 60, { min: 1, max: 1000, integer: true }),
     // 父段归并后 MMR 去重：剔除与已选父段高度相似的冗余段落
     mmrEnabled: process.env.RAG_MMR_ENABLED !== 'false',
-    mmrLambda: Number.parseFloat(process.env.RAG_MMR_LAMBDA || '0.7'),
-    mmrMaxSim: Number.parseFloat(process.env.RAG_MMR_MAX_SIM || '0.85'),
+    mmrLambda: numberEnv(process.env.RAG_MMR_LAMBDA, 0.7, { min: 0, max: 1 }),
+    mmrMaxSim: numberEnv(process.env.RAG_MMR_MAX_SIM, 0.85, { min: 0, max: 1 }),
     // 元数据过滤（Multi-faceted Filtering）：按问题关键词自动推断文档类别过滤候选
     autoCategoryFilter: process.env.RAG_AUTO_CATEGORY_FILTER !== 'false',
     // 运行时引用校验（防幻觉兜底）：生成后逐句对照 RAG 上下文，低溯源回答标注 level=low
     groundingEnabled: process.env.RAG_GROUNDING_ENABLED !== 'false',
-    groundingMinSupport: Number.parseFloat(process.env.RAG_GROUNDING_MIN_SUPPORT || '0.35'),
+    groundingMinSupport: numberEnv(process.env.RAG_GROUNDING_MIN_SUPPORT, 0.35, { min: 0, max: 1 }),
     // faithfulness 硬门禁（2026-09-28）：off=仅标注（现状） / warn=低溯源回答发警示事件 /
     // enforce=低溯源回答拦截（流式前端替换拒答文案，非流式 drain 直接替换 reply）
     faithfulnessGateMode: process.env.RAG_FAITHFULNESS_GATE || 'off',
     // 整篇回答的可信阈值：溯源句占比低于该值才触发门禁（与单句 minSupport 解耦）
-    faithfulnessGateMinCoverage: Number.parseFloat(process.env.RAG_FAITHFULNESS_GATE_MIN_COVERAGE || '0.35'),
+    faithfulnessGateMinCoverage: numberEnv(process.env.RAG_FAITHFULNESS_GATE_MIN_COVERAGE, 0.35, { min: 0, max: 1 }),
     // 跨文档问题分解：对比/列举类问题拆实体级子查询扩大召回池（reranker 仍按原问题打分）
     queryDecomposeEnabled: process.env.RAG_QUERY_DECOMPOSE_ENABLED !== 'false',
-    queryDecomposeMaxSubQueries: parseInt(process.env.RAG_DECOMPOSE_MAX_SUB_QUERIES, 10) || 3,
+    queryDecomposeMaxSubQueries: numberEnv(process.env.RAG_DECOMPOSE_MAX_SUB_QUERIES, 3, { min: 1, max: 10, integer: true }),
     // 查询翻译（2026-09-03 新增）：HyDE 假设文档 / Step-Back 上位问题，作为额外召回变体
     // 扩大召回池（reranker 仍按原问题打分，精度不受影响）。默认关闭，灰度开启
     hydeEnabled: process.env.RAG_HYDE_ENABLED === 'true',
@@ -229,6 +247,8 @@ module.exports = {
     intentRoutingEnabled: process.env.INTENT_ROUTING_ENABLED !== 'false',
     // LLM 意图分类兜底（默认关：避免每条消息多一次 LLM 调用拖慢首包延迟；fastRoute 零成本路由常开）
     intentClassifyEnabled: process.env.INTENT_CLASSIFY_ENABLED === 'true',
+    // 意图分类超时（此前 15000 在 intent-router 里硬编码了两次）
+    intentClassifyTimeoutMs: numberEnv(process.env.INTENT_CLASSIFY_TIMEOUT_MS, 15000, { min: 1000, max: 30000, integer: true }),
     // 检索多级缓存（2026-08-20 新增）
     cacheEnabled: process.env.RAG_CACHE_ENABLED !== 'false',
     cacheTtlMs: parseInt(process.env.RAG_CACHE_TTL_MS, 10) || 300000,           // 5min
@@ -240,7 +260,7 @@ module.exports = {
     // 语义缓存：精确缓存 miss 后按查询向量余弦相似度复用近义问题的检索候选池
     // （reranker 仍按原始问题打分，共享召回池不影响精度）。默认关闭
     semanticCacheEnabled: process.env.RAG_SEMANTIC_CACHE_ENABLED === 'true',
-    semanticCacheThreshold: Number.parseFloat(process.env.RAG_SEMANTIC_CACHE_THRESHOLD || '0.95'),
+    semanticCacheThreshold: numberEnv(process.env.RAG_SEMANTIC_CACHE_THRESHOLD, 0.95, { min: 0, max: 1 }),
     semanticCacheMaxEntries: parseInt(process.env.RAG_SEMANTIC_CACHE_MAX_ENTRIES, 10) || 200,
     // 已上架且未漂移的 Wiki 词条参与导航型知识源；默认与 Qdrant 候选合并，未命中时仍走纯 Qdrant
     wikiFirstEnabled: process.env.RAG_WIKI_FIRST_ENABLED !== 'false',
@@ -261,7 +281,8 @@ module.exports = {
     maxRetries: Number.isFinite(jevMaxRetriesEnv)
       ? Math.min(Math.max(jevMaxRetriesEnv, 0), 2)
       : 1,
-    minConfidence: Number.parseFloat(process.env.JEV_DECISION_MIN_CONFIDENCE || '0.55'),
+    // NaN 会让置信度比较恒为 false（门禁被绕过），必须回退默认
+    minConfidence: numberEnv(process.env.JEV_DECISION_MIN_CONFIDENCE, 0.55, { min: 0, max: 1 }),
     rolloutPercent: Number.isFinite(jevRolloutEnv)
       ? Math.min(Math.max(jevRolloutEnv, 0), 100)
       : (jevMode === 'canary' ? 0 : 100),
@@ -302,6 +323,12 @@ module.exports = {
     toolSpillTtlMs: parseInt(process.env.AGENT_TOOL_SPILL_TTL_MS, 10) || 60 * 60 * 1000,
     toolSpillMaxBytes: parseInt(process.env.AGENT_TOOL_SPILL_MAX_BYTES, 10) || 64 * 1024 * 1024,
     maxToolCallsPerRound: Math.max(parseInt(process.env.AGENT_MAX_TOOL_CALLS_PER_ROUND, 10) || 4, 1),
+    // 决策上下文边界（此前是 buildDecisionMessages 里的魔法数：12 条 / 单条 2000 /
+    // 总量 6000 / 当前消息 4000 字符），收口到 config 便于按模型上下文窗口调整
+    decisionMaxHistoryMessages: numberEnv(process.env.AGENT_DECISION_MAX_HISTORY_MESSAGES, 12, { min: 1, max: 50, integer: true }),
+    decisionHistoryMessageMaxChars: numberEnv(process.env.AGENT_DECISION_HISTORY_MESSAGE_MAX_CHARS, 2000, { min: 100, max: 8000, integer: true }),
+    decisionHistoryTotalMaxChars: numberEnv(process.env.AGENT_DECISION_HISTORY_TOTAL_MAX_CHARS, 6000, { min: 200, max: 20000, integer: true }),
+    decisionCurrentMessageMaxChars: numberEnv(process.env.AGENT_DECISION_CURRENT_MESSAGE_MAX_CHARS, 4000, { min: 100, max: 16000, integer: true }),
   },
   // 校园百科（Wiki）编译期治理：入库/上架时一次性梳理互链，查询期不再现算
   wiki: {
@@ -320,9 +347,9 @@ module.exports = {
     // 语义去重阈值：同类型记忆 cosine 相似度 ≥ 该值视为重复，执行合并（而非新增）
     dedupSimilarity: Number.parseFloat(process.env.MEMORY_DEDUP_SIMILARITY || '0.9'),
   },
-  // 受控 Agentic RAG（已扶正）：默认启用，检索-重写循环失败自动回落纯 RAG；AGENTIC_RAG_ENABLED=false 一键回退
+  // 证据不足时的检索改写阶段，挂在 RagService 内，失败回落普通 RAG。默认关闭，避免多一次改写挡在首 token 前。
   agenticRag: {
-    enabled: process.env.AGENTIC_RAG_ENABLED !== 'false',
+    enabled: process.env.AGENTIC_RAG_ENABLED === 'true',
     // 最多 3 轮，避免检索循环失控
     maxRounds: Math.min(Math.max(parseInt(process.env.AGENTIC_RAG_MAX_ROUNDS, 10) || 2, 1), 3),
     maxDurationMs: parseInt(process.env.AGENTIC_RAG_MAX_DURATION_MS, 10) || 20000,
@@ -333,10 +360,11 @@ module.exports = {
   auth: {
     inviteCode: process.env.AUTH_INVITE_CODE || '',
   },
-  // 用户级配额限制（每日 LLM 调用次数）
+  // 用户级配额限制（每日 LLM 调用次数）。0 是合法值：
+  // dailyLimit=0 停用所有登录用户、anonymousLimit=0 关闭匿名通道
   quota: {
-    dailyLimit: parseInt(process.env.QUOTA_DAILY_LIMIT, 10) || 100,
-    anonymousLimit: parseInt(process.env.QUOTA_ANONYMOUS_LIMIT, 10) || 20,
+    dailyLimit: numberEnv(process.env.QUOTA_DAILY_LIMIT, 100, { min: 0, max: 100000, integer: true }),
+    anonymousLimit: numberEnv(process.env.QUOTA_ANONYMOUS_LIMIT, 20, { min: 0, max: 100000, integer: true }),
   },
   // 请求级 LLM 成本硬门禁：单次请求的 LLM 调用数 / token 总量超限后，
   // 后续调用 fail-closed（上游各链路均有降级路径）。默认阈值宽松，只拦截失控循环
@@ -377,7 +405,7 @@ module.exports = {
     },
   },
   database: {
-    backend: process.env.DATABASE_BACKEND || (process.env.DATABASE_URL ? 'postgres' : 'sqlite'),
+    backend: process.env.DATABASE_BACKEND || 'mysql',
     url: process.env.DATABASE_URL || '',
     poolMax: Math.max(parseInt(process.env.DATABASE_POOL_MAX, 10) || 10, 1),
     idleTimeoutMs: Math.max(parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS, 10) || 30000, 1000),

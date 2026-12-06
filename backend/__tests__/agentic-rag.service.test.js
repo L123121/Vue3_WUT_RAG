@@ -26,10 +26,10 @@ function createRagService(searchResults) {
     buildParentChildPrompt: vi.fn((question, context) => `${question}\n${context}`),
     buildProcessPrompt: vi.fn((question, context) => `${question}\n${context}`),
     parseProcessCard: vi.fn(() => null),
-    async *chatStream() {
+    chatStream: vi.fn(async function* chatStream() {
       yield { type: 'content', content: '传统 RAG 降级回答', done: false };
       yield { type: 'content', content: '', done: true };
-    },
+    }),
   };
 }
 
@@ -100,5 +100,6 @@ describe('AgenticRagService', () => {
       trace: expect.objectContaining({ finishReason: 'round_limit', fallbackReason: 'round_limit' }),
     }));
     expect(events).toContainEqual({ type: 'content', content: '传统 RAG 降级回答', done: false });
+    expect(ragService.chatStream).toHaveBeenCalledWith('未知校园问题', [], expect.objectContaining({ skipAgenticStage: true }));
   });
 });

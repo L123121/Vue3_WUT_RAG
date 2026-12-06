@@ -131,8 +131,7 @@ class AiService {
     // 成本硬门禁：预算耗尽时后续 LLM 调用 fail-closed（上游各链路均有降级路径）
     costBudget.assertWithinBudget('getCompletion');
     if (!this._hasKey()) {
-      logEvent('warn', 'ai_api_key_missing_mock_mode', { message: 'API Key 缺失，使用模拟模式' });
-      return { content: this.getMockResponse(message), isMock: true, model: 'mock', usage: null };
+      return { content: this.getMockResponse(), isMock: true, model: 'mock', usage: null };
     }
 
     costBudget.beginLlmCall('getCompletion');
@@ -237,9 +236,9 @@ class AiService {
     // 成本硬门禁：预算耗尽时后续 LLM 调用 fail-closed
     costBudget.assertWithinBudget('getCompletionStream');
     if (!this._hasKey()) {
-      const mock = this.getMockResponse(message);
-      for (const c of mock) yield { content: c, done: false };
-      yield { content: '', done: true };
+      const mock = this.getMockResponse();
+      yield { content: mock, done: false, isMock: true, model: 'mock' };
+      yield { content: '', done: true, isMock: true, model: 'mock', usage: null };
       return;
     }
 
@@ -358,8 +357,14 @@ class AiService {
     return assembleToolCalls(toolCallMap, hasToolCalls, needsTools);
   }
 
-  getMockResponse(message) {
-    return `收到您的问题："${message}"。AI 服务暂时不可用，请稍后再试。`;
+  getMockResponse() {
+    if (process.env.NODE_ENV === 'production') {
+      throw Object.assign(new Error('问答服务尚未配置，暂时无法生成回答。请联系管理员；这不代表资料不足。'), {
+        code: 'AI_NOT_CONFIGURED', status: 503, retryable: false,
+      });
+    }
+    logEvent('warn', 'ai_api_key_missing_mock_mode', { message: 'API Key 缺失，使用明确标注的演示模式' });
+    return '【演示模式】未配置模型服务，当前没有生成真实回答。此内容仅用于界面演示，不能作为校园办事依据。';
   }
 }
 

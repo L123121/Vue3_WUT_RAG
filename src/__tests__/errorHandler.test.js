@@ -1,5 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { setupGlobalErrorHandler } from '../utils/errorHandler.js';
+import { setupGlobalErrorHandler, describeChatError } from '../utils/errorHandler.js';
+
+describe('describeChatError', () => {
+  it('distinguishes missing configuration and demo mode without offering ineffective retries', () => {
+    expect(describeChatError({ code: 'AI_NOT_CONFIGURED' })).toMatchObject({ canRetry: false, message: expect.stringContaining('联系管理员') });
+    expect(describeChatError({ code: 'AI_DEMO_MODE' })).toMatchObject({ canRetry: false, message: expect.stringContaining('演示模式') });
+  });
+
+  it('distinguishes authentication, overload and service faults', () => {
+    expect(describeChatError({ status: 401 })).toMatchObject({ canRetry: false, message: expect.stringContaining('重新登录') });
+    expect(describeChatError({ status: 429 })).toMatchObject({ canRetry: true, message: expect.stringContaining('过于频繁') });
+    expect(describeChatError({ status: 503 }).message).toContain('不代表资料不足');
+    expect(describeChatError({ code: 'AI_GENERATION_FAILED', retryable: false }).canRetry).toBe(false);
+  });
+
+  it('keeps network and incomplete-answer guidance distinct', () => {
+    expect(describeChatError(new Error('Failed to fetch')).message).toContain('网络连接失败');
+    expect(describeChatError({ code: 'INCOMPLETE_STREAM' }).message).toContain('未完成');
+  });
+});
 
 describe('setupGlobalErrorHandler', () => {
   let mockApp;

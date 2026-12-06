@@ -25,7 +25,7 @@ graph TB
     subgraph 基础设施
         VectorFile[(本地向量文件 data/vectors.json)]
         Qdrant[(Qdrant 独立服务)]
-        SQLite[(SQLite)]
+        SQLite[(MySQL 默认 / SQLite 键值)]
         StepFun[StepFun API]
         JudgeAPI[StepFun 独立 Key]
     end

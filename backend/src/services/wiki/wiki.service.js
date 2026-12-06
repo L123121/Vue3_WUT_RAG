@@ -22,6 +22,7 @@ const { redis: store } = require('../memory/memory-store.service');
 const { DocumentService } = require('../knowledge/document.service');
 const { logEvent } = require('../observability/observability.service');
 const config = require('../../config');
+const { parseFrontMatter, documentSourceMetadata } = require('../../utils/source-metadata');
 
 // ai.service 惰性加载：它会一并拉起指标/OTel 等整条可观测性依赖链，
 // 而 Wiki 绝大多数读路径（getEntry/listEntries/searchPublished）
@@ -38,7 +39,6 @@ const REVISION_KEY = 'wiki:revisions';
 const MAX_REVISIONS = 20;
 
 // 与 ragdata 语料的 front-matter 约定对齐：source 命中即视为演示用虚构内容
-const FRONT_MATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const SIMULATED_RE = /模拟数据|演示用/;
 const DOC_ID_RE = /^doc_[0-9a-zA-Z_-]{6,}$/;
 const MAX_SLUG_LENGTH = 60;
@@ -60,25 +60,6 @@ const sourceRevision = (doc) => String(doc?.sourceRevision || doc?.contentHash |
 const queryTerms = (query) => Array.from(new Set(
   asText(query).toLowerCase().match(/[\u4e00-\u9fff]{2,}|[a-z0-9_]{2,}/gi) || []
 )).slice(0, 8);
-
-/**
- * 只取顶层 `key: value` 行，嵌套与列表忽略（语料里不需要完整 YAML 实现）
- */
-function parseFrontMatter(content) {
-  const raw = asText(content);
-  const match = FRONT_MATTER_RE.exec(raw);
-  const meta = {};
-  if (!match) return { meta, body: raw.trim() };
-  for (const line of match[1].split(/\r?\n/)) {
-    if (!line || /^\s/.test(line) || line.trimStart().startsWith('#')) continue;
-    const pair = /^([^:]+):(.*)$/.exec(line);
-    if (!pair) continue;
-    const key = pair[1].trim().replace(/^['"]|['"]$/g, '').toLowerCase();
-    const value = pair[2].trim().replace(/^['"]|['"]$/g, '');
-    if (key && value) meta[key] = value;
-  }
-  return { meta, body: raw.slice(match[0].length).trim() };
-}
 
 /**
  * 去掉与词条页标题重复的首个一级/二级标题，避免同一标题连现两次
@@ -561,10 +542,7 @@ ${candidateList}
       const analysis = this.analyze(doc.content, doc.title);
       scored.push({
         ...this._toEntry(doc, meta, { matched: score }), body: analysis.body, score,
-        sourceLabel: analysis.sourceLabel, simulated: analysis.simulated,
-        effectiveFrom: analysis.meta.effective_from || analysis.meta.valid_from || null,
-        effectiveUntil: analysis.meta.effective_until || analysis.meta.valid_until || null,
-        scope: analysis.meta.scope || analysis.meta['适用范围'] || null,
+        ...documentSourceMetadata(doc),
       });
     }
     return scored.sort((a, b) => b.score - a.score).slice(0, Math.max(1, Math.min(Number(limit) || 3, 10)));
@@ -583,11 +561,7 @@ ${candidateList}
       ...this._toEntry(doc, meta),
       body: analysis.body,
       contentLength: doc.contentLength || asText(doc.content).length,
-      sourceLabel: analysis.sourceLabel,
-      simulated: analysis.simulated,
-      effectiveFrom: analysis.meta.effective_from || analysis.meta.valid_from || null,
-      effectiveUntil: analysis.meta.effective_until || analysis.meta.valid_until || null,
-      scope: analysis.meta.scope || analysis.meta['适用范围'] || null,
+      ...documentSourceMetadata(doc),
       // 编译期已经算好的互链，详情页读取时零额外检索；只在详情返回，
       // 列表接口不带（避免为每条列表项都做一次关联解析）
       relatedPages: await this._resolveRelatedPages(meta),

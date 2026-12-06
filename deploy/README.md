@@ -1,6 +1,6 @@
 # 武理小精灵部署指南
 
-本文档说明如何把当前项目部署到云服务器。当前生产方案基于 **Docker Compose + nginx + Express + Qdrant**，文档存储使用 **SQLite**（持久化 volume）。向量检索使用 Qdrant 独立服务（dense 512d + n-gram 稀疏向量，版本固定 v1.12.5）。
+本文档说明如何把当前项目部署到云服务器。当前生产方案基于 **Docker Compose + nginx + Express + Qdrant + MySQL**。用户、会话、Job、附件元数据和反馈默认在 **MySQL**。知识库、百科、记忆、分享和配额仍在 **SQLite**（持久化 volume）。没有 MySQL 时设 `DATABASE_BACKEND=sqlite`。向量检索使用 Qdrant 独立服务（dense 512d + n-gram 稀疏向量，版本固定 v1.12.5）。PostgreSQL 已移除。
 
 ---
 
@@ -16,7 +16,8 @@ nginx:80/443
 backend:3000
    │  Express API + 前端 dist 托管 + uploads 访问
    │
-   ├── SQLite (/app/data/store.db)  ← 文档原文 + 元数据 + 会话
+   ├── MySQL (mysql:3306)                 ← 默认：用户、会话、Job、附件元数据、反馈
+   ├── SQLite (/app/backend/data/store.db)  ← 知识库、百科、记忆等键值
    │
    └── Qdrant:6333                  ← 512d 稠密 + n-gram 稀疏向量（混合检索）
 ```
@@ -26,7 +27,7 @@ backend:3000
 | 文件 | 作用 |
 | --- | --- |
 | `Dockerfile` | 多阶段构建：先构建 Vue 前端，再打包 Express 运行环境 |
-| `docker-compose.yml` | CI/CD 标准部署编排：backend + qdrant + 持久化 volume（nginx 默认停用，由宿主机 nginx 服务） |
+| `docker-compose.yml` | CI/CD 标准部署编排：backend + mysql + redis + qdrant（nginx 默认停用，由宿主机 nginx 服务） |
 | `deploy/docker-compose.qdrant.yml` | 历史手工部署版（含 `patches/` 热补丁挂载与 `qdrant-deps` 依赖目录）。仅在需要热补丁旧镜像时使用，常规部署勿用 |
 | `deploy/.env.production.example` | 生产环境变量模板 |
 | `deploy/nginx.conf` | HTTPS 域名部署配置 |
@@ -88,20 +89,20 @@ vim deploy/.env.production
 
 服务启动时会自动执行 `backend/src/db/migrations/` 中的 SQLite 迁移。若迁移失败，后端不会进入正常服务状态；升级前应备份 `backend-data` volume。后台审计、Wiki 互链、上传清理和隐私留存任务写入同一 SQLite Job 表，管理员可通过 `/api/metrics/jobs` 查询失败任务并调用重试接口。
 
-第二阶段 Compose 会同时启动 `backend`、`worker`、`redis`：API 容器只处理 HTTP/SSE，Worker 容器执行 Job 和调度清理任务。Redis 用于跨实例任务通知和短租约，SQLite 仍是 Job 的事实来源；若本地直接运行且未设置 `REDIS_URL`，系统会保持第一阶段的单机兼容模式。
+Compose 会同时启动 `backend`、`worker`、`redis`、`mysql`：API 容器只处理 HTTP/SSE，Worker 容器执行 Job 和调度清理任务。Redis 用于跨实例任务通知和短租约，Job 的事实来源是 MySQL；若本地直接运行且未设置 `REDIS_URL`，通知退回本进程。
 
 扩容到多个 `backend` 实例前需注意各项状态的作用域：
 - **请求限流**（聊天 / 上传 / 登录 / 注册）：配置 `REDIS_URL` 后计数存于 Redis，多实例共享同一额度；Redis 故障时各实例退回本地内存计数（每实例各自限流，不会放开也不会误拦）。
 - **LLM 并发 `LLM_CONCURRENCY`**：按实例计算，总并发 = 该值 × 实例数，扩容时需按上游 API 限额相应调小。
 - **检索缓存 / 语义缓存**：进程内缓存，实例间不共享，仅影响命中率不影响正确性。
-- **登录撤销表**（logout / 改密码使旧 token 失效）：存于 SQLite，多实例需共享同一数据卷或改造为 PostgreSQL/Redis 存储。
+- **登录撤销表**（logout / 改密码使旧 token 失效）：存于 SQLite，多实例需共享同一数据卷或改到 MySQL。
 - **停机排空**：收到 SIGTERM 后拒绝新流、等待进行中的 SSE 流最长 `SHUTDOWN_DRAIN_TIMEOUT_MS`（默认 25s），超时的流会收到 `SERVER_SHUTTING_DOWN` 终止事件；Compose 中 `stop_grace_period` 已设为 35s，修改排空时长时需同步调整。
 
 附件和 Agent 工件使用私有对象存储接口。默认 `OBJECT_STORAGE_BACKEND=local`，对象保存在 `backend-data` volume 的 `objects/` 下；切换 `OBJECT_STORAGE_BACKEND=s3` 后可配置 MinIO、AWS S3 或兼容 SigV4 的对象存储。无论底层实现如何，浏览器始终通过后端的用户/会话归属校验读取对象，不能得到公开对象 URL。
 
-第三阶段 PostgreSQL 采用并存迁移：先设置 `DATABASE_URL`，执行 `npm --prefix backend run db:postgres:migrate` 创建 schema，再执行 `npm --prefix backend run db:sqlite:import-postgres` 导入用户、会话、Job、附件元数据和反馈。核对导入结果后再将 `DATABASE_BACKEND=postgres` 灰度开启；文档与记忆等未迁移 KV 资源仍会继续使用 SQLite。
+MySQL 是默认关系库。启动时自动执行 `backend/src/db/mysql-migrations/`。从旧 SQLite 搬用户、会话、Job、附件元数据和反馈：先设置 `DATABASE_URL`，再执行 `npm --prefix backend run db:sqlite:import-mysql`，核对数量。知识库与记忆等键值继续留在 SQLite。
 
-Docker Compose 默认不启动 PostgreSQL。完成数据备份与导入演练后，可使用 `docker compose --profile postgres up -d postgres backend worker` 启动可选 profile；同时在 `deploy/.env.production` 设置 `POSTGRES_PASSWORD`、`DATABASE_BACKEND=postgres` 和指向 `postgres` 服务的 `DATABASE_URL`。
+`docker compose up` 会启动 MySQL。在 `deploy/.env.production` 设置 `MYSQL_PASSWORD`、`DATABASE_BACKEND=mysql` 和指向 `mysql` 服务的 `DATABASE_URL`。只有显式 `DATABASE_BACKEND=sqlite` 才不使用 MySQL。
 
 ### 3. 配置 nginx
 
@@ -343,7 +344,7 @@ aliyun cdn RefreshObjectCaches --ObjectPath https://static.your-domain.com/asset
 - **检索排序异常 / rerank 显示 fallback**：reranker 模型文件缺失，检查 `/app/.model-cache/Xenova/bge-reranker-base/` 是否完整（需含 tokenizer.json 与 onnx/ 目录），补齐后重启 backend。
 - **容器重建后知识库/账号「清空」**：确认 backend 的 SQLite 挂载路径是 `/app/backend/data`（应用数据目录），而非 `/app/data`——挂错路径时应用会在镜像层新建空库，数据仍在 `backend-data` volume 中，改回路径重启即可恢复。
 - **上传文件丢失**：确认 `uploads-data` volume 未被删除。
-- **文档数据丢失**：确认 `backend-data` volume 未被删除；SQLite 数据文件位于 `/app/data/store.db`。
+- **文档数据丢失**：确认 `backend-data` volume 未被删除；SQLite 数据文件位于 `/app/backend/data/store.db`。
 
 ---
 
@@ -354,4 +355,4 @@ aliyun cdn RefreshObjectCaches --ObjectPath https://static.your-domain.com/asset
 3. `backend-data`、`qdrant-storage`、`uploads-data` 是关键持久化 volume，删除前务必备份。
 4. nginx 日志和容器日志已配置轮转上限，但仍建议定期清理旧镜像和备份文件。
 6. Qdrant 单机模式无需额外的 etcd / minio；SQLite 为单写者模型，仅适合单后端实例。
-7. SQLite 是单写者模型，仅适合单后端实例部署。如需水平扩展，需改用 PostgreSQL / Redis 等网络数据库。
+7. 用户、会话和 Job 默认在 MySQL，可以多实例共用。SQLite 仍是知识库与记忆的单写者，多实例要共享 `backend-data` volume。限流继续使用 Redis。

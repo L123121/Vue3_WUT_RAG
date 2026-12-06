@@ -6,7 +6,7 @@ const config = require('../../config');
 const { getEmbeddingHealth } = require('../knowledge/embedding.service');
 const { getRerankerHealth } = require('../knowledge/reranker.service');
 const { getDatabasePath } = require('../../db/migration-runner');
-const { probePostgres, isPostgresEnabled } = require('../../db/postgres.service');
+const { probeMysql, isMysqlEnabled } = require('../../db/mysql.service');
 const { getRedisRuntime } = require('../runtime/redis-runtime.service');
 const { getObjectStorage } = require('../storage/object-storage.service');
 
@@ -87,7 +87,7 @@ function getDependencyHealth(options = {}) {
 
 async function getDependencyHealthAsync(options = {}) {
   const health = getDependencyHealth(options);
-  const database = options.database || (isPostgresEnabled() ? await probePostgres() : health.dependencies.sqlite);
+  const database = options.database || (isMysqlEnabled() ? await probeMysql() : health.dependencies.sqlite);
   const dependencies = { ...health.dependencies, database };
   const required = [database, dependencies.qdrant, dependencies.embedding, dependencies.uploads, dependencies.storage];
   const unavailable = required.some((item) => item.status === 'unavailable');

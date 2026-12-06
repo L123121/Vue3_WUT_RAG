@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-const { importSqliteToPostgres } = require('../src/db/sqlite-postgres-import');
+const { importSqliteToMysql } = require('../src/db/sqlite-mysql-import');
 
 function sqliteFixture() {
   const hashRows = [
@@ -31,11 +31,11 @@ function sqliteFixture() {
   };
 }
 
-describe('SQLite → PostgreSQL importer', () => {
+describe('SQLite → MySQL importer', () => {
   it('导入用户、会话、Job、对象化附件和反馈', async () => {
     const queries = [];
     const client = { query: async (sql, params) => { queries.push({ sql, params }); return { rows: [] }; } };
-    const summary = await importSqliteToPostgres({ sqlite: sqliteFixture(), client, migrate: false });
+    const summary = await importSqliteToMysql({ sqlite: sqliteFixture(), client, migrate: false });
     expect(summary).toEqual({ users: 1, conversations: 1, jobs: 1, attachments: 1, feedback: 1 });
     expect(queries.some((item) => item.sql.includes('INSERT INTO users'))).toBe(true);
     expect(queries.some((item) => item.sql.includes('INSERT INTO conversations'))).toBe(true);

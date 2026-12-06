@@ -20,7 +20,7 @@ describe('个人教务数据工具预留', () => {
     expect((await registry.executeToolDetailed('get_my_grades', {}, { userId: 'user-a' })).ok).toBe(false);
     expect(agentTools.getToolNames()).not.toContain('get_my_grades');
     expect(agentTools.getToolNames()).not.toContain('get_my_timetable');
-    expect(agentTools.toolRegistry.getTool('get_my_grades')?.enabled).toBe(false);
+    expect(agentTools.toolRegistry.getTool('get_my_grades')).toBeNull();
   });
 
   it.each(['get_my_grades', 'get_my_timetable'])('%s 无身份时不调用授权和数据源', async (name) => {

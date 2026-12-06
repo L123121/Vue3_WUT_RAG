@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const { PostgresJobService } = require('../src/services/jobs/postgres-job.service');
+const { MysqlJobService } = require('../src/services/jobs/mysql-job.service');
 
 function createPool() {
   const queries = [];
@@ -16,14 +16,14 @@ function createPool() {
   return { queries, connect: vi.fn(async () => client), query: vi.fn(async () => ({ rows: [], rowCount: 1 })), client };
 }
 
-describe('PostgresJobService', () => {
+describe('MysqlJobService', () => {
   it('使用 FOR UPDATE SKIP LOCKED 原子领取任务', async () => {
     const pool = createPool();
     const repository = { normalize: (row) => ({ id: row.id, type: row.type, payload: row.payload_json, status: row.status, attempts: row.attempts, maxAttempts: row.max_attempts, availableAt: row.available_at, lockedAt: row.locked_at, lastError: row.last_error, idempotencyKey: row.idempotency_key, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at }) };
-    const service = new PostgresJobService({ pool, repository });
+    const service = new MysqlJobService({ pool, repository });
     const job = await service.claimNextJob(1000);
     expect(job).toMatchObject({ id: 'job_1', status: 'running', attempts: 1, payload: { value: 1 } });
-    expect(pool.client.query).toHaveBeenCalledWith(expect.stringContaining('FOR UPDATE SKIP LOCKED'), [1000]);
+    expect(pool.client.query).toHaveBeenCalledWith(expect.stringMatching(/LIMIT 1\s+FOR UPDATE SKIP LOCKED/), [1000]);
     expect(pool.client.query).toHaveBeenCalledWith('COMMIT');
     expect(pool.client.release).toHaveBeenCalledOnce();
   });
@@ -34,7 +34,7 @@ describe('PostgresJobService', () => {
       normalize: (row) => row,
       get: vi.fn(async () => ({ id: 'job_1', status: 'succeeded' })),
     };
-    const service = new PostgresJobService({ pool, repository });
+    const service = new MysqlJobService({ pool, repository });
     service.claimNextJob = vi.fn(async () => ({ id: 'job_1', type: 'test', payload: { value: 1 }, attempts: 1, maxAttempts: 3 }));
     service.registerJobHandler('test', vi.fn(async () => {}));
     await expect(service.runOneJob()).resolves.toMatchObject({ status: 'succeeded' });

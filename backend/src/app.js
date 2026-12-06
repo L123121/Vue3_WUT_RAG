@@ -2,7 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const config = require('./config');
 const { runMigrations } = require('./db/migration-runner');
-const { isPostgresEnabled, runPostgresMigrations, closePostgres } = require('./db/postgres.service');
+const { isMysqlEnabled, runMysqlMigrations, closeMysql } = require('./db/mysql.service');
 
 // 所有服务依赖 SQLite 前先完成版本化迁移；失败时阻止进程启动，避免半升级状态接收流量。
 runMigrations();
@@ -65,16 +65,16 @@ app.use((err, req, res, _next) => {
 
 let server = null;
 
-// 启动：PostgreSQL migration 必须完成后才开始监听，避免半迁移状态接收流量。
+// 启动：MySQL migration 必须完成后才开始监听，避免半迁移状态接收流量。
 async function startServer() {
-  if (isPostgresEnabled()) await runPostgresMigrations();
+  if (isMysqlEnabled()) await runMysqlMigrations();
   server = app.listen(PORT, '0.0.0.0', async () => {
   const hasApi = !!config.ai.apiKey;
   logEvent('info', 'server_started', {
     url: `http://localhost:${PORT}`,
     aiModel: config.ai.model || config.DEFAULT_AI_MODEL,
     mode: hasApi ? 'online' : 'mock',
-    storage: isPostgresEnabled() ? 'PostgreSQL + SQLite legacy KV' : 'SQLite（store.db，WAL）',
+    storage: isMysqlEnabled() ? 'MySQL + SQLite legacy KV' : 'SQLite（store.db，WAL）',
     vector: `Qdrant（${config.vectorStore.qdrantUrl}）`,
   });
   void getRedisRuntime().probe();
@@ -147,7 +147,7 @@ async function shutdown(signal, exitCode = 0) {
   server?.closeIdleConnections?.();
 
   try { await require('./services/jobs/job.service').closeJobStore(); } catch { /* 任务数据库未打开时忽略 */ }
-  try { await closePostgres(); } catch { /* PostgreSQL 未启用或尚未连接时忽略 */ }
+  try { await closeMysql(); } catch { /* MySQL 未启用或尚未连接时忽略 */ }
   await shutdownTracing();
   await serverClosed;
   operationalMetrics.close();

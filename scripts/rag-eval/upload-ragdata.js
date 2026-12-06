@@ -3,7 +3,7 @@
  * 用法: node upload-ragdata.js
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
-import { resolve, dirname, extname, basename } from 'path';
+import { resolve, dirname, extname, basename, relative } from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 
@@ -57,18 +57,47 @@ function guessCategory(name) {
   return 'general';
 }
 
+const MIME_BY_EXT = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+};
+
+function categoryFor(filePath, name) {
+  if (extname(filePath).toLowerCase() !== '.md') return guessCategory(name);
+  const head = readFileSync(filePath, 'utf8').slice(0, 1200);
+  const match = head.match(/^---\r?\n[\s\S]*?\r?\ncategory:\s*(.+)\r?\n/);
+  return match ? match[1].trim() : guessCategory(name);
+}
+
+function collectFiles(dir) {
+  const found = [];
+  for (const name of readdirSync(dir)) {
+    const filePath = resolve(dir, name);
+    if (statSync(filePath).isDirectory()) {
+      found.push(...collectFiles(filePath));
+      continue;
+    }
+    if (['.md', '.docx', '.pptx', '.txt', '.pdf'].includes(extname(name).toLowerCase())) found.push(filePath);
+  }
+  return found.sort();
+}
+
 async function uploadFile(filePath) {
   const ext = extname(filePath).toLowerCase();
   const rawName = basename(filePath, ext);
   const title = rawName.replace(/[()（）《》]/g, '').trim();
-  const category = guessCategory(rawName);
+  const category = categoryFor(filePath, rawName);
   const fileName = basename(filePath);
+  const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
 
-  console.log(`📤 ${fileName}`);
+  console.log(`📤 ${relative(RAGDATA_DIR, filePath)}`);
   console.log(`   标题: ${title}  分类: ${category}`);
 
   const fileBuffer = readFileSync(filePath);
-  const blob = new Blob([fileBuffer]);
+  const blob = new Blob([fileBuffer], { type: mime });
   const form = new FormData();
   form.append('file', blob, fileName);
   form.append('title', title);
@@ -87,21 +116,43 @@ async function uploadFile(filePath) {
   return result.data;
 }
 
+async function existingDocuments() {
+  const response = await fetch(`${BACKEND_URL}/api/rag/documents?limit=500`, { headers: { Cookie: COOKIE } });
+  const list = await response.json();
+  return list.data?.documents || [];
+}
+
 async function main() {
-  const files = readdirSync(RAGDATA_DIR)
-    .filter(f => {
-      const fp = resolve(RAGDATA_DIR, f);
-      return statSync(fp).isFile() && ['.md', '.docx', '.pptx', '.txt', '.pdf'].includes(extname(f).toLowerCase());
-    })
-    .sort();
+  const documents = await existingDocuments();
+  const replaceTitles = new Set(
+    (process.env.REPLACE_TITLES || '').split(',').map((item) => item.trim()).filter(Boolean),
+  );
+  for (const doc of documents) {
+    if (!replaceTitles.has(doc.title)) continue;
+    const removed = await fetch(`${BACKEND_URL}/api/rag/documents/${doc.id}`, { method: 'DELETE', headers: { Cookie: COOKIE } });
+    if (!removed.ok) throw new Error(`替换前删除失败 ${doc.title}: ${removed.status}`);
+    console.log(`♻️  已移除旧文档 ${doc.title}`);
+  }
+  const known = new Set(documents.filter((doc) => !replaceTitles.has(doc.title)).map((doc) => doc.title));
+  const files = collectFiles(RAGDATA_DIR).filter((filePath) => {
+    const title = basename(filePath, extname(filePath)).replace(/[()（）《》]/g, '').trim();
+    return !known.has(title);
+  });
 
-  console.log(`📂 找到 ${files.length} 个文件\n`);
+  console.log(`📂 待补充 ${files.length} 个文件\n`);
 
-  for (const file of files) {
-    const filePath = resolve(RAGDATA_DIR, file);
+  for (const filePath of files) {
     try {
       const data = await uploadFile(filePath);
-      console.log(`   ✅ id=${data.id}  chunks=${data.chunkCount ?? '?'}\n`);
+      console.log(`   ✅ id=${data.id}  chunks=${data.chunkCount ?? '?'}`);
+      const visibility = await fetch(`${BACKEND_URL}/api/wiki/entries/${data.id}/visibility`, {
+        method: 'PUT',
+        headers: { Cookie: COOKIE, 'content-type': 'application/json' },
+        body: JSON.stringify({ visible: true }),
+      });
+      const visibilityBody = await visibility.json();
+      console.log(visibility.ok ? '   📚 已上架百科' : `   📚 未上架：${visibilityBody.message || visibility.status}`);
+      console.log('');
     } catch (err) {
       console.error(`   ❌ ${err.message}\n`);
     }
@@ -110,7 +161,7 @@ async function main() {
   // 验证
   console.log('─'.repeat(40));
   console.log('📋 验证知识库:');
-  const response = await fetch(`${BACKEND_URL}/api/rag/documents`, {
+  const response = await fetch(`${BACKEND_URL}/api/rag/documents?limit=500`, {
     headers: { Cookie: COOKIE },
   });
   const list = await response.json();

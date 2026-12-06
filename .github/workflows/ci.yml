@@ -111,3 +111,4 @@ jobs:
         env:
           JWT_SECRET: test-secret
           AI_API_KEY: test-ai-key
+          DATABASE_BACKEND: sqlite

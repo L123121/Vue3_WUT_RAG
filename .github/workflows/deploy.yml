@@ -122,6 +122,7 @@ jobs:
         env:
           JWT_SECRET: test-secret
           AI_API_KEY: test-ai-key
+          DATABASE_BACKEND: sqlite
 
       # 可选：配置仓库变量 RAG_EVAL_ENABLED=true 后，对部署中的评测 API 执行检索回归基线
       - name: Run RAG retrieval baseline

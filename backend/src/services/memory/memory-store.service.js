@@ -12,7 +12,8 @@ const DB_FILE = getDatabasePath();
 const LEGACY_FILE = path.join(DATA_DIR, 'store.json');
 
 /**
- * SQLiteStore — 基于 better-sqlite3 的持久化存储（唯一实现）
+ * SQLiteStore — better-sqlite3 键值存储。
+ * 知识库、记忆等 hash / set / list 仍走这里。默认 MySQL 时，会话读写转到 MySQL repository；DATABASE_BACKEND=sqlite 时会话也留在这里。
  *
  * 提供 hash / set / list 三种数据结构的 Redis 风格接口，数据即时持久化（无需 debounce save）。
  */

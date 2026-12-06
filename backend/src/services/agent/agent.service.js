@@ -213,18 +213,24 @@ function buildDecisionMessages(message, history = []) {
   const messages = [{ role: "system", content: system }];
   const bounded = [];
   let historyChars = 0;
-  for (let i = hist.length - 1; i >= 0 && bounded.length < 12; i -= 1) {
+  // 上下文边界走 config.agent（此前是本函数里的魔法数），按模型上下文窗口调整
+  const bounds = {
+    maxMessages: config.agent?.decisionMaxHistoryMessages || 12,
+    messageMaxChars: config.agent?.decisionHistoryMessageMaxChars || 2000,
+    totalMaxChars: config.agent?.decisionHistoryTotalMaxChars || 6000,
+  };
+  for (let i = hist.length - 1; i >= 0 && bounded.length < bounds.maxMessages; i -= 1) {
     const h = hist[i];
     // system 只能来自 Agent 自己的 system prompt，客户端 history 的 system 不可信。
     const role = h?.role === "assistant" ? "assistant" : h?.role === "user" ? "user" : null;
     if (!role) continue;
-    const content = String(h.content || "").slice(0, 2000);
-    if (!content || (bounded.length > 0 && historyChars + content.length > 6000)) continue;
+    const content = String(h.content || "").slice(0, bounds.messageMaxChars);
+    if (!content || (bounded.length > 0 && historyChars + content.length > bounds.totalMaxChars)) continue;
     bounded.unshift({ role, content });
     historyChars += content.length;
   }
   messages.push(...bounded);
-  messages.push({ role: "user", content: String(message || "").slice(0, 4000) });
+  messages.push({ role: "user", content: String(message || "").slice(0, config.agent?.decisionCurrentMessageMaxChars || 4000) });
   return messages;
 }
 

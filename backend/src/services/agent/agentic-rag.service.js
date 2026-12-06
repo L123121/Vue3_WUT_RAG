@@ -200,7 +200,7 @@ class AgenticRagService {
       trace.totalMs = Date.now() - startedAt;
       trace.fallbackReason ||= trace.finishReason;
       yield { type: "trace", channel: "agentic_rag", trace };
-      yield* this.ragService.chatStream(message, history, options);
+      yield* this.ragService.chatStream(message, history, { ...options, skipAgenticStage: true });
       return;
     }
 
@@ -245,7 +245,7 @@ class AgenticRagService {
       logEvent('warn', 'agentic_rag_generation_failed', { error: error.message });
       yield { type: "trace", channel: "agentic_rag", trace };
       if (!fullReply) {
-        yield* this.ragService.chatStream(message, history, options);
+        yield* this.ragService.chatStream(message, history, { ...options, skipAgenticStage: true });
         return;
       }
       yield { type: "content", content: "", done: true };

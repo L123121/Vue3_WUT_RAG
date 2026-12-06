@@ -48,9 +48,8 @@ const intentLabel = computed(() => {
 
 const groundingLabel = computed(() => {
   if (!props.grounding) return '';
-  const pct = Math.round(Number(props.grounding.coverage || 0) * 100);
-  const levelMap = { high: '溯源良好', medium: '部分溯源', low: '低溯源' };
-  return `已溯源 ${pct}% · ${levelMap[props.grounding.level] || props.grounding.level || '未知'}`;
+  const levelMap = { high: '已关联参考资料', medium: '部分内容缺少依据', low: '资料依据不足' };
+  return levelMap[props.grounding.level] || '引用依据待核查';
 });
 
 const groundingBadgeClass = computed(() => {
@@ -67,11 +66,9 @@ const groundingBadgeClass = computed(() => {
 const gateLabel = computed(() => {
   const gate = props.faithfulnessGate;
   if (!gate) return '';
-  const pct = Math.round(Number(gate.coverage || 0) * 100);
-  const min = Math.round(Number(gate.minCoverage || 0) * 100);
   return gate.action === 'block'
-    ? `已拦截：溯源覆盖 ${pct}%（低于门禁 ${min}%），以下为拒答说明`
-    : `低溯源警示：溯源覆盖 ${pct}%，低于门禁 ${min}%，请谨慎核对`;
+    ? '资料依据不足，已拦截未经支持的结论。请补充问题信息，或查看学校原文后再确认。'
+    : '部分结论缺少资料支持。请核对引用原文，尤其是时间、费用和办理条件。';
 });
 
 const gateBannerClass = computed(() => (
@@ -114,7 +111,7 @@ const usageLabel = computed(() => {
 
   <div
     v-else-if="variant === 'grounding-badge' && isModel && !isError && !isStreaming && grounding"
-    :title="`共 ${grounding.totalSentences} 句，其中 ${grounding.unsupportedCount} 句未在引用资料中找到依据`"
+    :title="`自动引用检查，不代表事实准确率。共 ${grounding.totalSentences ?? 0} 句，其中 ${grounding.unsupportedCount ?? 0} 句未找到支持依据；请结合原文核查。`"
     class="mt-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5"
     :class="groundingBadgeClass"
   >
@@ -123,6 +120,7 @@ const usageLabel = computed(() => {
 
   <div
     v-else-if="variant === 'faithfulness-gate' && isModel && !isError && !isStreaming && gateLabel"
+    role="status"
     class="mt-2 flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5"
     :class="gateBannerClass"
   >

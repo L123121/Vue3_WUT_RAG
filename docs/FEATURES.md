@@ -72,7 +72,7 @@
 | --- | --- |
 | CI/CD | Lint → Test → Build → Trivy 扫描 → ECS 部署 + 健康检查回滚（`.github/workflows/deploy.yml`） |
 | 备份恢复 | `scripts/backup.sh`：SQLite better-sqlite3 在线备份 + Qdrant snapshot API + 轮转 |
-| 存储 | SQLite WAL（`memory-store.js` 当前唯一实现）+ Qdrant 向量库 |
+| 存储 | 默认 MySQL（用户、会话、Job、附件元数据、反馈）+ SQLite 键值（知识库、百科、记忆）+ Qdrant。`DATABASE_BACKEND=sqlite` 时关系数据也回到 SQLite |
 | 安全 | httpOnly JWT Cookie、Helmet、限流、配额、私有附件用户/会话归属、MIME 校验、工具 Schema 校验 |
 | 可观测 | 结构化日志 + RunEvent v1（SSE/JSONL 回放，默认关闭，`/api/metrics/runs/:runId/events` 管理员接口）+ 运行完成率/首事件/P95/工具与降级指标 + 运营看板（OperationsDashboard.vue）+ Prometheus `/api/metrics/prometheus`（env 门控 + token）+ OTLP trace 导出；Markdown Worker 低频上报队列深度、耗时与过期结果到 `/api/metrics/client-performance` |
 | 部署 | Docker 三阶段（better-sqlite3 强制编译验证）+ 宿主机 nginx 反代 |

@@ -43,7 +43,7 @@ async function verifyPassword(password, passwordHash) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
-class PostgresAuthService {
+class MysqlAuthService {
   constructor(options = {}) { this.users = options.users || getRepositories(options)?.users; }
   assertPasswordPolicy(password) {
     const pwd = String(password || '');
@@ -59,7 +59,7 @@ class PostgresAuthService {
     return normalized;
   }
   async register({ username, password, studentId, inviteCode }) {
-    if (!this.users) throw new Error('PostgreSQL 用户仓储不可用');
+    if (!this.users) throw new Error('MySQL 用户仓储不可用');
     if (config.auth.inviteCode && !timingSafeSecretEqual(String(inviteCode || ''), config.auth.inviteCode)) throw authError('INVALID_INVITE_CODE', '邀请码无效，请核对后重试', 403);
     const normalized = this.validateRegistration({ username, password, studentId });
     if (await this.users.findByUsername(normalized)) throw authError('USERNAME_EXISTS', '用户名已存在', 409);
@@ -91,4 +91,4 @@ class PostgresAuthService {
   }
 }
 
-module.exports = { PostgresAuthService };
+module.exports = { MysqlAuthService };

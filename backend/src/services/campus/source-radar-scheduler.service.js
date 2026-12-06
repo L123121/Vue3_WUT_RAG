@@ -5,7 +5,7 @@ const { logEvent } = require('../observability/observability.service');
 let timer = null;
 
 function startSourceRadarScheduler() {
-  if (timer || process.env.CAMPUS_RADAR_ENABLED === 'false') return;
+  if (timer || process.env.CAMPUS_RADAR_ENABLED !== 'true') return;
   const parsed = Number(process.env.CAMPUS_RADAR_INTERVAL_MS);
   const interval = Number.isFinite(parsed) && parsed >= 60000 ? Math.min(parsed, 86400000) : 300000;
   const enqueue = () => {

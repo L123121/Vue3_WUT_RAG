@@ -11,6 +11,7 @@ import {
 } from '../../utils/runEvents.js';
 import { clearMessageAttemptState } from '../../utils/messageFragments.js';
 import { getMessageText } from '../../utils/chatHelpers.js';
+import { describeChatError } from '../../utils/errorHandler.js';
 import { autoRenameConversationIfNeeded } from './streamHelpers.js';
 import {
   STREAM_STALL_GRACE_MS,
@@ -179,16 +180,16 @@ export function createStreamInvocation({
       },
       onError: (error) => {
         console.debug('[Stream] onError callback fired:', error.message);
-        cancelPendingRaf(false, runId);
+        cancelPendingRaf(true, runId);
         clearRunDecisionDraft(runId);
+        const failure = describeChatError(error);
 
-        // 空内容的 AI 消息标记为错误
         updateMessage(convStore, conversationId, aiMsgId, (m) => {
-          if (getMessageText(m)) return m;
-          return { ...m, content: '抱歉，连接服务器失败，请检查后端服务是否启动。', isError: true };
+          const partial = getMessageText(m);
+          const text = partial ? `${partial}\n\n**回答未完成，请勿据此办理。**\n\n${failure.message}` : failure.message;
+          return { ...m, text, content: text, isError: true };
         });
-        // 用户的失败消息标记可重试
-        updateMessage(convStore, conversationId, userMsgId, (m) => ({ ...m, canRetry: true }));
+        updateMessage(convStore, conversationId, userMsgId, (m) => ({ ...m, canRetry: failure.canRetry }));
 
         convStore.scheduleSaveCache(true);
         onStreamEvent?.('error');

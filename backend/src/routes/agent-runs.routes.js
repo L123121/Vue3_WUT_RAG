@@ -21,11 +21,11 @@ function createAgentRunsRouter({ coordinator = getRunCoordinator() } = {}) {
   router.get('/tools', wrap(async req => {
     const principal = await coordinator.actor(req.userId);
     const catalog = await coordinator.policy.catalog();
-    return { ...catalog, history: principal.role === 'admin' ? catalog.history : [], runtimeEnabled: process.env.AGENT_RUNTIME_ENABLED !== 'false' };
+    return { ...catalog, history: principal.role === 'admin' ? catalog.history : [], runtimeEnabled: process.env.AGENT_RUNTIME_ENABLED === 'true' };
   }));
   router.put('/tools/policy', requireAdmin, wrap(async req => coordinator.policy.update(await coordinator.actor(req.userId), req.body)));
   router.get('/', wrap(req => coordinator.list(req.userId)));
-  const enabled = (req, res, next) => process.env.AGENT_RUNTIME_ENABLED === 'false' ? errorResponse(res, '持久Agent任务未启用', 403) : next();
+  const enabled = (req, res, next) => process.env.AGENT_RUNTIME_ENABLED === 'true' ? next() : errorResponse(res, '持久Agent任务未启用', 403);
   router.post('/', enabled, wrap(req => coordinator.create(req.userId, req.body)));
   router.get('/:id', wrap(req => coordinator.get(req.userId, req.params.id)));
   router.put('/:id/plan', wrap(req => coordinator.edit(req.userId, req.params.id, req.body)));

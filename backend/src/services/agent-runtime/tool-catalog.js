@@ -7,10 +7,6 @@ const DEFINITIONS = Object.freeze([
   { name: 'read_published_source', label: '读取已发布原文', description: '读取指定来源，可固定版本；未上架、漂移或版本不符时拒绝。', execution: 'worker', parallelSafe: true, sideEffect: false, replaySafe: true, requiresApproval: false, timeoutMs: 10000, version: 1 },
   { name: 'compile_research_brief', label: '汇编来源摘录', description: '归并依赖步骤的真实资料为带引用的摘录，不生成未经来源支持的结论。', execution: 'worker', parallelSafe: true, sideEffect: false, replaySafe: true, requiresApproval: false, timeoutMs: 5000, version: 1 },
   { name: 'save_research_brief', label: '保存个人研究摘录', description: '把已汇编摘录保存为当前运行的私有产物，需用户一次性批准。', execution: 'worker', parallelSafe: false, sideEffect: true, replaySafe: true, requiresApproval: true, timeoutMs: 5000, version: 1 },
-  ...[
-    ['python_execute', 'Python 执行'], ['shell_execute', 'Shell 执行'], ['browser_visit', '浏览器访问'],
-    ['convert_file', '文件转换'], ['web_search', '网络搜索'], ['database_query', '数据库查询'],
-  ].map(([name, label]) => ({ name, label, description: '尚未接入隔离执行器，默认拒绝；普通 worker 不是沙箱。', execution: 'sandbox_required', parallelSafe: false, sideEffect: true, replaySafe: false, requiresApproval: true, timeoutMs: 0, version: 1 })),
 ]);
 const BY_NAME = new Map(DEFINITIONS.map(tool => [tool.name, Object.freeze(tool)]));
 const getTool = name => BY_NAME.get(name) || null;

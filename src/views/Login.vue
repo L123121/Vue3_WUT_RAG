@@ -28,8 +28,8 @@
 
           <div class="mt-16 max-w-xl">
             <p class="mb-5 text-sm font-semibold uppercase tracking-[0.45em] text-cyan-100/80">武汉理工大学</p>
-            <h1 class="text-6xl font-black leading-[0.96] tracking-tight">
-              登录后，让校园信息主动找到你。
+            <h1 class="text-5xl font-black leading-tight tracking-tight xl:text-6xl">
+              查校园资料，<br />办事少走弯路。
             </h1>
             <p class="mt-6 max-w-lg text-base leading-8 text-wut-50/80">
               注册账号即可使用 AI 助手、知识库和校园信息查询服务。
@@ -66,8 +66,10 @@
                 </div>
               </div>
             </div>
-
-            </div>
+            <p class="mt-5 rounded-xl bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-500 dark:bg-slate-800/70 dark:text-slate-400" role="note">
+              此处使用本项目账号，不会同步学校登录状态。请勿输入学校账号密码。
+            </p>
+          </div>
 
           <form id="login-form" class="space-y-5 px-6 py-7 sm:px-8" novalidate @submit.prevent="handleSubmit">
             <div class="space-y-4">
@@ -99,7 +101,7 @@
                     id="account-password"
                     v-model="accountPassword"
                     :type="showPassword ? 'text' : 'password'"
-                    autocomplete="current-password"
+                    :autocomplete="accountMode === 'register' ? 'new-password' : 'current-password'"
                     :disabled="loading"
                     :aria-invalid="Boolean(accountPasswordError)"
                     class="block w-full rounded-2xl border bg-white/80 py-4 pl-12 pr-12 text-slate-950 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-wut-600 focus:bg-white focus:ring-4 focus:ring-blue-600/10 disabled:cursor-not-allowed disabled:opacity-70 dark:bg-slate-800/70 dark:text-white dark:focus:bg-slate-800"
@@ -121,7 +123,7 @@
                 <span v-if="accountPasswordError" class="mt-2 block text-xs text-red-500">{{ accountPasswordError }}</span>
               </label>
 
-              <label :class="['block', accountMode !== 'register' ? 'invisible pointer-events-none' : '']">
+              <label v-if="accountMode === 'register'" class="block">
                 <span class="mb-2 ml-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">确认密码</span>
                 <span class="relative block">
                   <Lock class="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400 transition group-focus-within:text-wut-700" />
@@ -142,7 +144,7 @@
                 <span v-if="accountConfirmPasswordError" class="mt-2 block text-xs text-red-500">{{ accountConfirmPasswordError }}</span>
               </label>
 
-              <label :class="['block', accountMode !== 'register' ? 'invisible pointer-events-none' : '']">
+              <label v-if="accountMode === 'register'" class="block">
                 <span class="mb-2 ml-1 block text-xs font-black uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">邀请码</span>
                 <span class="relative block">
                   <Ticket class="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400 transition group-focus-within:text-wut-700" />

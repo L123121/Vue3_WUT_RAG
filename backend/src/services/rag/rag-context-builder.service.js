@@ -1,6 +1,7 @@
 "use strict";
 
 const { revisionOf } = require('../campus/evidence.service');
+const { documentSourceMetadata } = require('../../utils/source-metadata');
 
 /**
  * 父段上下文组装：子片段按父段落聚合 + 从已 rerank 的父段构建最终上下文
@@ -88,16 +89,16 @@ async function buildContextFromParents(parentCandidates, { maxContextLength, get
     const rerankScore = match._rerankScore || match.bestChunk?.score || 0;
     contextParts.push(`${header}${quote}${suffix}`);
     totalLength = start + quote.length + suffix.length;
+    const sourceMetadata = documentSourceMetadata(doc);
     sources.push({
       id: doc.id, title: doc.title, category: doc.category, sourceRevision,
       matchedScore: rerankScore, rerankScore, rerankModel: match._rerankModel || '',
       snippet: quote.slice(0, 1500),
+      ...sourceMetadata,
     });
     evidenceSources.push({
       docId: doc.id, title: doc.title, revision: sourceRevision, start, text: quote,
-      sourceLabel: doc.metadata?.source || '',
-      effectiveFrom: doc.metadata?.effectiveFrom || null, effectiveUntil: doc.metadata?.effectiveUntil || null,
-      scope: doc.metadata?.scope || null,
+      ...sourceMetadata,
     });
     if (suffix) break;
   }

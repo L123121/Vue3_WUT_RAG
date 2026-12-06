@@ -291,7 +291,20 @@ class RagService {
     return drainChat(this, message, history, options);
   }
 
+  _agenticStage() {
+    if (this.agenticStage) return this.agenticStage;
+    const { AgenticRagService } = require('../agent/agentic-rag.service');
+    this.agenticStage = new AgenticRagService({ aiService: this.aiService, ragService: this });
+    return this.agenticStage;
+  }
+
   async *chatStream(message, history = [], options = {}) {
+    // 证据不足时的改写重检索是管道内的可选阶段。skipAgenticStage 防止回落普通 RAG 时再次进入。
+    if (!options.skipAgenticStage && config.agenticRag?.enabled) {
+      yield* this._agenticStage().chatStream(message, history, { ...options, skipAgenticStage: true });
+      return;
+    }
+
     const tracer = this._createTracer(message, options);
     const totalStart = Date.now();
 
@@ -393,10 +406,6 @@ class RagService {
   _summarizeRetrievalTrace(trace) {
     return resultMapper.summarizeRetrievalTrace(trace, { enabled: this.rerankEnabled, topK: this.rerankTopK });
   }
-
-  /**
-   * 将子句列表按父段落分组（保留原始数据供 reranker 使用）
-   */
 
   // ──────────────────────────────────────────────
   // 问题类型分类 + 差异化阈值

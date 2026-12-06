@@ -9,15 +9,15 @@ const { logEvent } = require('../observability/observability.service');
  * Replaces the 2-gram sliding-window keyword rerank with semantic reranking.
  *
  * Model: Xenova/bge-reranker-base (ONNX quantized, int8)
- * Cache: .model-cache/Xenova/bge-reranker-base/
+ * Cache: 与 Embedding 共用 config.embedding.cacheDir（仓库根目录 .model-cache/Xenova/bge-reranker-base/）
  */
 const path = require('path');
 const crypto = require('crypto');
+const config = require('../../config');
 
 const MODEL_NAME = 'Xenova/bge-reranker-base';
-const MODEL_CACHE_DIR = path.resolve(__dirname, '../../../.model-cache');
+const MODEL_CACHE_DIR = config.embedding?.cacheDir || path.resolve(__dirname, '../../../../.model-cache');
 const { QueryCache } = require('../../utils/query-cache');
-const config = require('../../config');
 
 // reranker 分数缓存（模块级单例）
 const rerankerScoreCache = new QueryCache(

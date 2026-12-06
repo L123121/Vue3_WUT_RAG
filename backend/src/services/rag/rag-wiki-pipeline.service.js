@@ -27,6 +27,15 @@ async function tryWikiPipeline(svc, message, options = {}) {
       sourceType: 'wiki',
       sourceRevision: entry.currentRevision || entry.sourceRevision || null,
       snippet: entry.body.slice(0, 1500),
+      sourceLabel: entry.sourceLabel || '',
+      sourceUrl: entry.sourceUrl || '',
+      publishedAt: entry.publishedAt || null,
+      updatedAt: entry.updatedAt || null,
+      effectiveFrom: entry.effectiveFrom || null,
+      effectiveUntil: entry.effectiveUntil || null,
+      scope: entry.scope || null,
+      simulated: entry.simulated === true,
+      reviewState: entry.reviewState || null,
       stale: false,
     }));
     const context = entries.map((entry, index) => `【文档 ${index + 1}】${entry.title}（Wiki）\n${entry.body}`).join('\n\n').slice(0, options.maxContextLength || svc.maxContextLength);

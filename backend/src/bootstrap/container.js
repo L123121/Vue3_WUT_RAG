@@ -18,13 +18,15 @@ function createApplicationContainer(overrides = {}) {
   const agentService = overrides.agentService || new AgentService(aiService);
   const agenticRagService = overrides.agenticRagService || new AgenticRagService({ aiService, ragService });
   const decisionModel = overrides.decisionModel || new JevDecisionService();
+  if (ragService && typeof ragService === 'object' && !ragService.agenticStage) {
+    ragService.agenticStage = agenticRagService;
+  }
   const conversationOrchestrator = overrides.conversationOrchestrator || new ConversationOrchestrator({
     aiService,
     ragService,
     memoryService,
     intentRouter,
     agentService,
-    agenticRagService,
     decisionModel,
   });
 
