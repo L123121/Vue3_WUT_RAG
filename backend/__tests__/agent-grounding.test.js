@@ -26,6 +26,9 @@ config.agent.selfRepairMaxRounds = 1;
 const RETRIEVAL_CONTENT =
   '检索结果：\n食堂开放时间为早上六点到晚上九点，地点在第一食堂二楼。\n来源：校园生活手册';
 
+// 单测聚焦 Agent 收尾逻辑，跳过工具权限中心（策略判定由 agent-runtime 测试覆盖）
+agentTools.toolRegistry.authorize = async () => ({ effect: 'allow' });
+
 // 直接替换注册表中的检索工具：Agent 调度仍走真实的超时/参数校验/合并来源逻辑
 const searchTool = agentTools.toolRegistry.getTool('search_knowledge_base');
 const defaultSearchHandler = async () => ({
