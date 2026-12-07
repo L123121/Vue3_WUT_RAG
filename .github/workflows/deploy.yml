@@ -117,6 +117,13 @@ jobs:
           npm audit --omit=dev --audit-level=high
           npm audit --omit=dev --audit-level=high --prefix backend
 
+      # 零成本 Agent 路由门禁：fastRoute 准确率低于基线即失败（无需 API key）
+      - name: Agent routing eval (offline gate)
+        run: npm run eval:agent:gate
+        env:
+          JWT_SECRET: test-secret
+          AI_API_KEY: test-ai-key
+
       - name: Run tests
         run: npm run test:all
         env:

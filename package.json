@@ -23,6 +23,8 @@
     "test:integration": "node scripts/run-test-suites.mjs integration",
     "eval:rag-baseline": "node backend/scripts/rag-eval/eval-baseline.mjs",
     "eval:quality-gate": "node scripts/rag-eval/assert-quality-gate.mjs",
+    "eval:agent": "node scripts/rag-eval/eval-agent.cjs",
+    "eval:agent:gate": "node scripts/rag-eval/eval-agent.cjs --min-accuracy 0.83",
     "db:migrate": "node backend/scripts/migrate-db.cjs",
     "eval:corpus-check": "node scripts/rag-eval/verify-corpus.mjs",
     "eval:dataset-check": "node scripts/rag-eval/verify-dataset-offline.mjs",

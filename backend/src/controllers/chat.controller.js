@@ -2,8 +2,10 @@
 
 const { applicationContainer } = require("../bootstrap/container");
 const jobService = require('../services/jobs/job.service');
+const config = require("../config");
 const {
   createStreamContext,
+  startSseHeartbeat,
   writeRunCompleted,
   writeRunFailed,
   writeRunStarted,
@@ -23,7 +25,9 @@ function createChatHandlers(conversationOrchestrator, dependencies = {}) {
     let onClientClose = null;
     let streamContext = null;
     let untrackStream = null;
+    let stopHeartbeat = null;
     const cleanupClientClose = () => {
+      stopHeartbeat?.();
       if (onClientClose) res.removeListener("close", onClientClose);
       untrackStream?.();
     };
@@ -47,6 +51,7 @@ function createChatHandlers(conversationOrchestrator, dependencies = {}) {
       res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
       res.flushHeaders();
+      stopHeartbeat = startSseHeartbeat(res, config.sse?.keepaliveMs);
 
       streamContext = createStreamContext({
         streamVersion: body.streamVersion,

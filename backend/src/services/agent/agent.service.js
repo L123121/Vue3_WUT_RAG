@@ -13,6 +13,8 @@ const {
   applyEvent,
 } = require("../../utils/decision-draft");
 const { mergeSources } = require("../../utils/merge-sources");
+const { checkGrounding } = require("../rag/grounding.service");
+const faithfulnessGate = require("../rag/faithfulness-gate.service");
 
 /**
  * 生成失败时的收尾策略（单一实现）：
@@ -43,6 +45,83 @@ function addUsage(total, usage) {
     if (Number.isFinite(Number(usage[key]))) total[key] = (total[key] || 0) + Number(usage[key]);
   }
   return total;
+}
+
+/**
+ * 收尾 grounding：对 Agent 最终回答做与 RAG 链路相同的逐句溯源校验。
+ * 纯计算（异常仅告警），写入 trace / 门禁决策由 recordAnswerGrounding 负责。
+ */
+function computeAnswerGrounding(answer, context) {
+  if (!context || !answer || config.rag?.groundingEnabled === false) return null;
+  const minSupport = Number.isFinite(config.rag?.groundingMinSupport)
+    ? config.rag.groundingMinSupport
+    : 0.35;
+  try {
+    return checkGrounding(answer, context, { enabled: true, minSupport });
+  } catch (err) {
+    logEvent('warn', 'agent_grounding_check_failed', { error: err.message });
+    return null;
+  }
+}
+
+/** 把 grounding 结果写入 trace 并跑门禁决策，返回需下发的 gate 载荷。 */
+function recordAnswerGrounding(trace, grounding) {
+  if (!grounding) return null;
+  trace.grounding = {
+    coverage: grounding.coverage,
+    level: grounding.level,
+    unsupportedCount: grounding.unsupportedCount,
+  };
+  const gate = faithfulnessGate.evaluateAndLog(grounding, { traceId: trace.traceId });
+  if (gate) {
+    trace.faithfulnessGate = {
+      action: gate.action,
+      coverage: gate.coverage,
+      minCoverage: gate.minCoverage,
+    };
+  }
+  return gate;
+}
+
+/**
+ * 回答质量问题（确定性判定，作为自省修复的触发源）。
+ * - empty_answer：最终回答为空（模型没有产出可展示内容）
+ * - all_tools_failed：本轮实际执行过工具但全部失败，回答缺乏事实依据
+ * - low_grounding：有检索上下文，但最终回答大面积无法溯源
+ */
+function collectAnswerIssues({ answer, grounding, toolStats }) {
+  const issues = [];
+  if (!String(answer || '').trim()) issues.push('empty_answer');
+  if (toolStats.executed > 0 && toolStats.succeeded === 0) issues.push('all_tools_failed');
+  if (grounding?.level === 'low') issues.push('low_grounding');
+  return issues;
+}
+
+/** 把问题转成给模型的修正反馈（与低代码项目的「反馈回注」同思路）。 */
+function buildSelfRepairFeedback({ issues, grounding, toolStats }) {
+  const lines = [];
+  if (issues.includes('all_tools_failed')) {
+    const names = Array.from(toolStats.failedNames);
+    lines.push(
+      `本轮工具调用全部失败（${names.length ? names.join('、') : '未知工具'}）。` +
+      '请基于你已掌握的信息直接回答；无法确认的部分明确说明，不要编造。'
+    );
+  }
+  if (issues.includes('empty_answer')) {
+    lines.push('你上一轮没有输出任何内容。请基于工具结果直接给出最终回答。');
+  }
+  if (issues.includes('low_grounding')) {
+    const samples = (grounding?.unsupportedSentences || [])
+      .slice(0, 3)
+      .map((item) => `「${item.text}」`)
+      .join('、');
+    lines.push(
+      `以下句子无法在检索结果中溯源：${samples || '（多处内容）'}。` +
+      '请只保留检索结果支持的内容；资料不足时直接说明，不要补充推测。'
+    );
+  }
+  lines.push('现在请重新给出最终回答，不要调用任何工具。');
+  return lines.join('\n');
 }
 
 /**
@@ -357,12 +436,112 @@ class AgentService {
     let repeatCount = 0;
     let toolSummary = [];
     let collectedSources = [];
+    // search_knowledge_base 实际返回的检索上下文：收尾后对最终回答做与 RAG 链路
+    // 同一套 grounding 校验（零额外模型调用）。没有检索命中时保持为空，校验自然跳过。
+    let groundingContext = "";
     let reachedLimit = false;
+    // 自省修复（execute→validate→feedback→regenerate）：只对可替换的回答生效。
+    // 流式路径下，已回答给用户的内容不能重写（由 faithfulness gate 负责拦截），
+    // 因此仅空回答 / 工具全失败这类"尚未形成有效输出"的场景会触发重写。
+    const selfRepairEnabled = config.agent?.selfRepairEnabled !== false;
+    const selfRepairMaxRounds = Math.min(Math.max(Number(config.agent?.selfRepairMaxRounds) || 1, 0), 2);
+    // 非流式入口（chat()）要求缓冲：不把未校验的回答先流给调用方
+    const bufferAll = options.bufferFinalAnswer === true;
+    const toolStats = { executed: 0, succeeded: 0, failedNames: new Set() };
+    let emittedAnyContent = false;
+
+    const requestRepair = async (previousAnswer, feedback) => {
+      const repairMessages = [
+        ...messages,
+        { role: "assistant", content: previousAnswer || "（上一轮没有输出内容）" },
+        { role: "user", content: feedback },
+      ];
+      let text = "";
+      try {
+        for await (const chunk of this.aiService.getCompletionStream("", [], {
+          messages: repairMessages,
+          tools: [],
+          signal: options.signal,
+        })) {
+          if (chunk.done) addUsage(trace.usage, chunk.usage);
+          else if (chunk.content) text += chunk.content;
+        }
+      } catch (err) {
+        // 修复是尽力而为：任何失败都保留原回答，不影响主链路收尾
+        logEvent('warn', 'agent_self_repair_failed', { error: err.message });
+        return "";
+      }
+      return text;
+    };
+
+    const maybeRepairAnswer = async (answer, { canReplace }) => {
+      const initialGrounding = computeAnswerGrounding(answer, groundingContext);
+      const issues = collectAnswerIssues({ answer, grounding: initialGrounding, toolStats });
+      if (issues.length === 0) {
+        return { answer, grounding: initialGrounding, repair: null };
+      }
+      if (!selfRepairEnabled || selfRepairMaxRounds <= 0 || !canReplace) {
+        return {
+          answer,
+          grounding: initialGrounding,
+          repair: {
+            reasons: issues,
+            rounds: 0,
+            accepted: false,
+            skipped: selfRepairEnabled && selfRepairMaxRounds > 0 ? "streamed_answer" : "disabled",
+          },
+        };
+      }
+
+      let currentAnswer = answer;
+      let currentGrounding = initialGrounding;
+      let remainingIssues = issues;
+      let rounds = 0;
+      let accepted = false;
+      for (let attempt = 0; attempt < selfRepairMaxRounds; attempt++) {
+        const feedback = buildSelfRepairFeedback({
+          issues: remainingIssues,
+          grounding: currentGrounding,
+          toolStats,
+        });
+        const candidate = await requestRepair(currentAnswer, feedback);
+        if (!candidate || !candidate.trim()) break;
+        const candidateGrounding = computeAnswerGrounding(candidate, groundingContext);
+        // 低溯源重写后仍是低溯源：不接受，避免用另一段不可信回答替换
+        if (currentGrounding?.level === 'low' && candidateGrounding?.level === 'low') break;
+        currentAnswer = candidate;
+        currentGrounding = candidateGrounding;
+        rounds += 1;
+        accepted = true;
+        // all_tools_failed 是工具统计事实，重写不会消失，不作为继续重试条件
+        remainingIssues = collectAnswerIssues({
+          answer: currentAnswer,
+          grounding: currentGrounding,
+          toolStats,
+        }).filter((issue) => issue !== 'all_tools_failed');
+        if (remainingIssues.length === 0) break;
+      }
+      if (accepted) {
+        logEvent('info', 'agent_self_repair', {
+          reasons: issues,
+          rounds,
+          coverage: currentGrounding?.coverage ?? null,
+        });
+      }
+      return {
+        answer: currentAnswer,
+        grounding: currentGrounding,
+        repair: { reasons: issues, rounds, accepted },
+      };
+    };
 
     for (let round = 0; round < maxRounds; round++) {
       trace.rounds = round + 1;
       let toolCalls = null;
       let streamedText = "";
+      // 缓冲策略：非流式入口始终缓冲；流式路径仅在“工具全失败”时缓冲，
+      // 因为此时回答通常只是道歉文案，值得在重写后再输出。
+      const bufferContent = bufferAll || (toolStats.executed > 0 && toolStats.succeeded === 0);
       try {
         for await (const chunk of this.aiService.getCompletionStream("", [], { tools, messages, signal: options.signal })) {
           if (chunk.done) {
@@ -373,6 +552,8 @@ class AgentService {
             // 又发起 tool_calls，因此前端把 decision 内容先渲染到"思考草稿区"；
             // 若随后出现 tool_call，前端丢弃草稿渲染过程卡片，不会泄露半截决策文本。
             streamedText += chunk.content;
+            if (bufferContent) continue;
+            emittedAnyContent = true;
             yield { type: "content", content: chunk.content, done: false, decision: true };
           }
         }
@@ -382,7 +563,7 @@ class AgentService {
         trace.finishReason = "error";
         trace.totalMs = Date.now() - totalStart;
         persistTrace(trace);
-        for (const event of failureOrCloseEvents(trace, streamedText, {
+        for (const event of failureOrCloseEvents(trace, emittedAnyContent ? "x" : "", {
           message: `agent 决策失败: ${err.message}`,
           cause: err,
         })) {
@@ -400,13 +581,27 @@ class AgentService {
       // 同轮去重：相同 name+args 只执行一次（模型偶发重复发起，白等一次检索）
       validCalls = dedupeToolCalls(validCalls, round + 1);
 
-      // LLM 直接回答（无工具调用）→ 内容已在决策阶段实时透传，此处直接收尾
+      // LLM 直接回答（无工具调用）→ 内容已在决策阶段实时透传，此处直接收尾。
+      // 若前面轮次已检索过知识库，这段直答同样是"基于检索的最终回答"，需要校验。
       if (validCalls.length === 0) {
-        if (!streamedText) {
-          yield { type: "content", content: "抱歉，我没有理解您的问题。", done: false };
+        const canReplace = bufferContent || !streamedText;
+        const { answer: repairedAnswer, grounding, repair } = await maybeRepairAnswer(
+          streamedText,
+          { canReplace }
+        );
+        let finalAnswer = repairedAnswer || "";
+        // 内容从未实时输出（缓冲模式 / 原回答为空）→ 在收尾处统一输出一次
+        if (bufferContent || !streamedText) {
+          if (!finalAnswer.trim()) finalAnswer = "抱歉，我没有理解您的问题。";
+          emittedAnyContent = true;
+          yield { type: "content", content: finalAnswer, done: false };
         }
         trace.totalMs = Date.now() - totalStart;
+        const gate = recordAnswerGrounding(trace, grounding);
+        if (repair) trace.selfRepair = repair;
         persistTrace(trace);
+        if (grounding) yield { type: "grounding", grounding };
+        if (gate) yield { type: "faithfulness_gate", gate, traceId: trace.traceId };
         yield { type: "trace", trace };
         yield { type: "content", content: "", done: true };
         logEvent('info', 'agent_done_direct_answer', { round: round + 1, totalMs: Date.now() - totalStart });
@@ -490,6 +685,9 @@ class AgentService {
       // 工具已执行：无论后续是继续决策还是直接收尾，收尾原因都不再是"直接回答"
       trace.finishReason = "tool_assisted";
       for (const r of results) {
+        toolStats.executed += 1;
+        if (r.ok) toolStats.succeeded += 1;
+        else toolStats.failedNames.add(r.tc.function.name);
         trace.toolCalls.push({
           name: r.tc.function.name,
           args: r.args,
@@ -497,6 +695,10 @@ class AgentService {
           durationMs: r.durationMs,
         });
         mergeSources(collectedSources, r.data?.sources);
+        // 仅累积真实命中的检索结果：未命中的占位文案不参与溯源校验
+        if (r.ok && r.tc.function.name === "search_knowledge_base" && r.data?.sources?.length) {
+          groundingContext += `${r.result}\n`;
+        }
       }
 
       // L1 大结果落盘后再下发 tool_result，让 UI 获得 artifactId/hasMore 等完整元数据。
@@ -578,23 +780,51 @@ class AgentService {
     // 收尾生成：不带 tools，强制 LLM 基于已回注的工具结果给出最终答案。
     // 工具已执行但收尾 LLM 失败时不能裸抛 500/裸 error——沿用决策期的降级机制
     const finalTools = reachedLimit ? [] : tools;
+    // 流式路径下若工具全失败，回答通常只是道歉文案：缓冲到重写后再输出
+    const bufferContent = bufferAll || (toolStats.executed > 0 && toolStats.succeeded === 0);
     let finalStreamed = false;
+    let finalAnswer = "";
     try {
       for await (const chunk of this.aiService.getCompletionStream("", [], { messages, tools: finalTools, signal: options.signal })) {
           if (chunk.done) {
           addUsage(trace.usage, chunk.usage);
+
+          // 收尾质量判定 + 自省修复：仅对“未流式输出 / 非流式缓冲”的回答可替换
+          const canReplace = bufferContent || !finalStreamed;
+          const { answer: repairedAnswer, grounding, repair } = await maybeRepairAnswer(
+            finalAnswer,
+            { canReplace }
+          );
+          finalAnswer = repairedAnswer || "";
+          if (bufferContent || !finalStreamed) {
+            if (!finalAnswer.trim()) finalAnswer = "抱歉，我没有理解您的问题。";
+            emittedAnyContent = true;
+            yield { type: "content", content: finalAnswer, done: false };
+          }
+
+          // 与 RAG 链路同源的收尾校验：Agent 检索过知识库时，对最终回答逐句做
+          // bigram 溯源（零模型调用），低溯源按全局门禁模式告警/拦截。
+          const gate = recordAnswerGrounding(trace, grounding);
+          if (repair) trace.selfRepair = repair;
           trace.totalMs = Date.now() - totalStart;
+
           logEvent('info', 'agent_done', { tools: toolSummary.join(";"), totalMs: trace.totalMs });
           persistTrace(trace);
-          // token 用量随收尾下发（与 rag.service.chatStream 一致，前端逐条消息展示成本）
+          // 事件顺序与 RAG 收尾一致：usage → grounding → gate → trace → done
           if (chunk.usage) yield { type: "usage", usage: chunk.usage };
+          if (grounding) yield { type: "grounding", grounding };
+          if (gate) yield { type: "faithfulness_gate", gate, traceId: trace.traceId };
           yield { type: "trace", trace };
           yield { type: "content", content: "", done: true };
           return;
         }
         if (chunk.content) {
-          finalStreamed = true;
-          yield { type: "content", content: chunk.content, done: false };
+          finalAnswer += chunk.content;
+          if (!bufferContent) {
+            finalStreamed = true;
+            emittedAnyContent = true;
+            yield { type: "content", content: chunk.content, done: false };
+          }
         }
       }
     } catch (err) {
@@ -603,7 +833,7 @@ class AgentService {
       trace.finishReason = "error";
       trace.totalMs = Date.now() - totalStart;
       persistTrace(trace);
-      for (const event of failureOrCloseEvents(trace, finalStreamed ? "x" : "", {
+      for (const event of failureOrCloseEvents(trace, emittedAnyContent ? "x" : "", {
         message: `agent 收尾生成失败: ${err.message}`,
         cause: err,
       })) {
@@ -624,13 +854,20 @@ class AgentService {
     const toolNames = [];
     let sources = [];
     let trace = null;
+    let grounding = null;
+    let gate = null;
 
-    for await (const ev of this.chatStream(message, history, options)) {
+    // 非流式入口缓冲最终回答：先跑质量判定/自省修复，再把可替换的结果交给调用方
+    for await (const ev of this.chatStream(message, history, { ...options, bufferFinalAnswer: true })) {
       draft = applyEvent(draft, ev);
       if (ev.type === "tool_call") {
         if (ev.tool_call?.name) toolNames.push(ev.tool_call.name);
       } else if (ev.type === "sources") {
         sources = ev.sources || [];
+      } else if (ev.type === "grounding") {
+        grounding = ev.grounding || null;
+      } else if (ev.type === "faithfulness_gate") {
+        gate = ev.gate || null;
       } else if (ev.type === "trace") {
         trace = ev.trace || null;
       } else if (ev.type === "error") {
@@ -638,7 +875,9 @@ class AgentService {
       }
     }
     // 直接回答路径：内容全部以 decision 标记透传，收尾时即为最终回答
-    const { reply } = finalize(draft);
+    let { reply } = finalize(draft);
+    // enforce 门禁拦截：与 RAG drain 路径一致，未通过校验的回答不返给调用方
+    if (gate?.action === "block" && gate.refusalText) reply = gate.refusalText;
 
     return {
       reply: reply || "抱歉，我没有理解您的问题。",
@@ -646,6 +885,8 @@ class AgentService {
       model: config.ai.model || config.DEFAULT_AI_MODEL,
       sources,
       trace,
+      grounding,
+      faithfulnessGate: gate,
       tool: {
         name: toolNames.join(";") || null,
         args: [],

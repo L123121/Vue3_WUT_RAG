@@ -9,8 +9,10 @@ const { MemoryService } = require('../services/memory/memory.service');
 const { successResponse, errorResponse } = require('../utils/response');
 const { ChatRequestError, parseChatRequest } = require('../utils/chat-request');
 const { trackStream, isDraining, SHUTDOWN_CODE, SHUTDOWN_MESSAGE } = require('../utils/stream-registry');
+const config = require('../config');
 const {
   createStreamContext,
+  startSseHeartbeat,
   writeRunCompleted,
   writeRunFailed,
   writeRunStarted,
@@ -181,7 +183,9 @@ const ragChatStream = async (req, res, next) => {
   let onClientClose = null;
   let streamContext = null;
   let untrackStream = null;
+  let stopHeartbeat = null;
   const cleanupClientClose = () => {
+    stopHeartbeat?.();
     if (onClientClose) res.removeListener('close', onClientClose);
     untrackStream?.();
   };
@@ -200,6 +204,7 @@ const ragChatStream = async (req, res, next) => {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    stopHeartbeat = startSseHeartbeat(res, config.sse?.keepaliveMs);
 
     streamContext = createStreamContext({
       streamVersion: body.streamVersion,

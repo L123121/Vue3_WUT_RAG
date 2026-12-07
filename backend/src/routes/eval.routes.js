@@ -10,6 +10,7 @@ const { saveEvaluation, getEvaluations, compareEvaluations, importEvaluation, ge
 const { doubleJudgeStepForRatio, shouldDoubleJudge, computeJudgeAgreement, averageJudgeResults } = require('../services/agent/judge-agreement.service');
 const config = require('../config');
 const { logEvent } = require('../services/observability/observability.service');
+const { startSseHeartbeat } = require('../utils/sse-events');
 
 const router = Router();
 
@@ -100,6 +101,7 @@ router.post('/run', requireAdmin, async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
+  const stopHeartbeat = startSseHeartbeat(res, config.sse?.keepaliveMs);
 
   // 管理员关闭页面后停止评测：否则剩余用例仍会逐条占用 LLM 并发槽位与评测配额
   const abortController = new AbortController();
@@ -316,6 +318,7 @@ router.post('/run', requireAdmin, async (req, res) => {
     res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
     res.end();
   } finally {
+    stopHeartbeat();
     res.removeListener('close', onClientClose);
   }
 });

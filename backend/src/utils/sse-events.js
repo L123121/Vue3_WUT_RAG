@@ -18,6 +18,33 @@ function writeSse(res, payload) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
+/**
+ * SSE 空闲心跳：长 LLM 调用/检索期间周期写注释行，防止 nginx 等代理按
+ * proxy_read_timeout（默认 60s）掐断无字节连接。
+ *
+ * 注释行以 ":" 开头，SSE 规范要求客户端忽略；前端解析只认 "data:" 前缀，
+ * 天然兼容。代价是客户端"无数据超时"退化为只检测网络中断，服务端挂起不再
+ * 触发前端 60s 兜底——因此心跳必须配合上游超时（LLM/检索/工具各自超时）收敛。
+ *
+ * @param {import('http').ServerResponse} res
+ * @param {number} intervalMs - 心跳间隔；<=0 表示关闭
+ * @returns {() => void} 停止函数（幂等）
+ */
+function startSseHeartbeat(res, intervalMs) {
+  const interval = Number(intervalMs);
+  if (!Number.isFinite(interval) || interval <= 0) return () => {};
+  const timer = setInterval(() => {
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.write(": keepalive\n\n");
+    } catch {
+      // 连接已断开：由调用方的 close 监听统一清理
+    }
+  }, interval);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
 function normalizeStreamVersion(value) {
   return Number.parseInt(value, 10) >= RUN_EVENT_VERSION ? RUN_EVENT_VERSION : 0;
 }
@@ -362,6 +389,7 @@ module.exports = {
   createStreamContext,
   isRunEventV1,
   mapInternalEventToRunEvent,
+  startSseHeartbeat,
   writeRunCompleted,
   writeRunEvent,
   writeRunFailed,

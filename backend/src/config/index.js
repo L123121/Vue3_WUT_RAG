@@ -67,6 +67,11 @@ module.exports = {
       timeout: parseInt(process.env.AI_FALLBACK_TIMEOUT, 10) || 60000,
     },
   },
+  // SSE 长连接心跳：LLM/检索静默期间周期写注释行，防代理 60s 空闲断连。
+  // 0 显式关闭；心跳会让前端"无数据超时"只覆盖网络中断，服务端挂起依赖上游超时收敛。
+  sse: {
+    keepaliveMs: Math.max(0, Number.parseInt(process.env.SSE_KEEPALIVE_MS ?? '15000', 10) || 0),
+  },
   audio: {
     apiKey: process.env.STEPFUN_API_KEY || (aiBaseUrl.includes('api.stepfun.com') ? process.env.AI_API_KEY : ''),
     baseUrl: process.env.STEPFUN_AUDIO_BASE_URL || (aiBaseUrl.includes('/step_plan/v1') ? aiBaseUrl : 'https://api.stepfun.com/v1'),
@@ -329,6 +334,10 @@ module.exports = {
     decisionHistoryMessageMaxChars: numberEnv(process.env.AGENT_DECISION_HISTORY_MESSAGE_MAX_CHARS, 2000, { min: 100, max: 8000, integer: true }),
     decisionHistoryTotalMaxChars: numberEnv(process.env.AGENT_DECISION_HISTORY_TOTAL_MAX_CHARS, 6000, { min: 200, max: 20000, integer: true }),
     decisionCurrentMessageMaxChars: numberEnv(process.env.AGENT_DECISION_CURRENT_MESSAGE_MAX_CHARS, 4000, { min: 100, max: 16000, integer: true }),
+    // 自省修复（validate -> feedback -> regenerate，最多 1 轮）：
+    // 空回答 / 工具全失败 / 低溯源时把确定性反馈回注模型重写一次；AGENT_SELF_REPAIR=false 关闭
+    selfRepairEnabled: process.env.AGENT_SELF_REPAIR !== 'false',
+    selfRepairMaxRounds: Math.min(Math.max(parseInt(process.env.AGENT_SELF_REPAIR_ROUNDS, 10) || 1, 0), 2),
   },
   // 校园百科（Wiki）编译期治理：入库/上架时一次性梳理互链，查询期不再现算
   wiki: {

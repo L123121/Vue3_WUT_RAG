@@ -13,6 +13,11 @@
  * 用法：
  *   node eval-agent.cjs                # 仅 Phase 1（免费）
  *   node eval-agent.cjs --with-llm     # Phase 1 + Phase 2（消耗 LLM 配额，24 次调用以内）
+ *   node eval-agent.cjs --min-accuracy 0.83   # Phase 1 门禁：低于阈值退出码非 0（CI 用）
+ *
+ * 说明：工具调度闭环 / grounding 门禁 / 自省修复等行为回归由
+ * backend/__tests__/agent-grounding.test.js 等确定性用例覆盖（无需 API key），
+ * 本脚本在 CI 中负责零成本的「路由准确率不劣化」门禁。
  *
  * 数据集：dataset/agent-routing-qa.json
  *   - expectedRoute: chat | agent | rag（fastRoute 未命中时兜底为 chat）
@@ -33,6 +38,19 @@ backendRequire("dotenv").config({ path: path.join(__dirname, "..", "..", "backen
 const DATASET_PATH = process.env.AGENT_DATASET_PATH ||
   path.join(__dirname, "dataset", "agent-routing-qa.json");
 const WITH_LLM = process.argv.includes("--with-llm");
+
+/** 读取 --name value / --name=value；未提供返回 undefined */
+function readArg(name) {
+  const inline = process.argv.find((arg) => arg.startsWith(`${name}=`));
+  if (inline) return inline.slice(name.length + 1);
+  const index = process.argv.indexOf(name);
+  return index >= 0 ? process.argv[index + 1] : undefined;
+}
+
+// Phase 1 门禁阈值（0~1 或百分比）：未配置则只报告不拦截
+const MIN_ACCURACY = Number.parseFloat(
+  readArg("--min-accuracy") ?? process.env.AGENT_EVAL_MIN_ACCURACY ?? ""
+);
 
 // 从 backend 加载服务（offline，无需启动服务器/无需 RAG_EVAL_COOKIE）
 const BACKEND_SRC = path.join(__dirname, "..", "..", "backend", "src");
@@ -159,6 +177,22 @@ async function main() {
   const outPath = path.join(resultsDir, `agent-eval-${Date.now()}.json`);
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
   console.log(`\n结果已保存: ${outPath}`);
+
+  // Phase 1 门禁：防止路由规则/数据集改动导致准确率静默劣化
+  if (Number.isFinite(MIN_ACCURACY)) {
+    const threshold = MIN_ACCURACY > 1 ? MIN_ACCURACY / 100 : MIN_ACCURACY;
+    const actual = report.phase1.accuracy / 100;
+    if (actual + 1e-9 < threshold) {
+      console.error(
+        `\n[Agent eval gate] FAIL: 路由准确率 ${report.phase1.accuracy}% < ${(threshold * 100).toFixed(1)}%`
+      );
+      process.exitCode = 1;
+      return;
+    }
+    console.log(
+      `\n[Agent eval gate] PASS: 路由准确率 ${report.phase1.accuracy}% >= ${(threshold * 100).toFixed(1)}%`
+    );
+  }
 }
 
 main().catch((err) => {
