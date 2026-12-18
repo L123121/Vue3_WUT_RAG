@@ -27,6 +27,10 @@ const TOTAL_DEFAULTS = {
   decisionTimeouts: 0,
   decisionShadow: 0,
   costGateExceeded: 0,
+  agentRuns: 0,
+  agentToolCalls: 0,
+  agentToolFailures: 0,
+  agentSelfRepairs: 0,
 };
 
 const numberEnv = (name, fallback) => {
@@ -84,6 +88,7 @@ const createOperationalMetrics = (options = {}) => {
   const runUsage = [];
   const decisionUsage = [];
   const costGateUsage = [];
+  const agentUsage = [];
   const alertState = new Map();
   let restoredState = null;
   if (persistence) {
@@ -208,6 +213,38 @@ const createOperationalMetrics = (options = {}) => {
 
   return {
     recordRun,
+    recordAgentRun({
+      finishReason = 'direct_answer',
+      rounds = 0,
+      durationMs = 0,
+      toolCalls = 0,
+      toolFailures = 0,
+      selfRepair = false,
+      traceId = null,
+    } = {}) {
+      const timestamp = now();
+      const calls = Number(toolCalls);
+      const failures = Number(toolFailures);
+      const roundCount = Number(rounds);
+      const duration = Number(durationMs);
+      const safeCalls = Number.isFinite(calls) && calls > 0 ? calls : 0;
+      const safeFailures = Number.isFinite(failures) && failures > 0 ? failures : 0;
+      totals.agentRuns += 1;
+      totals.agentToolCalls += safeCalls;
+      totals.agentToolFailures += safeFailures;
+      if (selfRepair === true) totals.agentSelfRepairs += 1;
+      pushBounded(agentUsage, {
+        timestamp,
+        finishReason: String(finishReason || 'unknown').slice(0, 40),
+        rounds: Number.isFinite(roundCount) && roundCount >= 0 ? roundCount : 0,
+        durationMs: Number.isFinite(duration) && duration >= 0 ? duration : 0,
+        toolCalls: safeCalls,
+        toolFailures: safeFailures,
+        selfRepair: selfRepair === true,
+        traceId: traceId || null,
+      });
+      schedulePersist();
+    },
     recordRequest({ method, path, statusCode, durationMs, traceId }) {
       const timestamp = now();
       totals.requests += 1;
@@ -278,6 +315,9 @@ const createOperationalMetrics = (options = {}) => {
       const decisionLatencies = decisionUsage.map((item) => item.latencyMs);
       const routeCounts = {};
       for (const item of runUsage) routeCounts[item.route] = (routeCounts[item.route] || 0) + 1;
+      const agentDurations = agentUsage.map((item) => item.durationMs);
+      const agentFinishReasons = {};
+      for (const item of agentUsage) agentFinishReasons[item.finishReason] = (agentFinishReasons[item.finishReason] || 0) + 1;
       if (ensureDaily(now())) schedulePersist();
       return {
         requests: { total: totals.requests, errors: totals.requestErrors, p50Ms: percentile(durations, 0.5), p95Ms: percentile(durations, 0.95) },
@@ -307,6 +347,16 @@ const createOperationalMetrics = (options = {}) => {
           recent: decisionUsage.slice(-100),
         },
         llm: { total: totals.llmCalls, promptTokens: totals.promptTokens, completionTokens: totals.completionTokens, estimatedCostCny: totals.llmCostCny, recent: llmUsage.slice(-100) },
+        agent: {
+          runs: totals.agentRuns,
+          toolCalls: totals.agentToolCalls,
+          toolFailures: totals.agentToolFailures,
+          toolFailureRate: totals.agentToolCalls > 0 ? totals.agentToolFailures / totals.agentToolCalls : 0,
+          selfRepairs: totals.agentSelfRepairs,
+          finishReasons: agentFinishReasons,
+          duration: { p50Ms: percentile(agentDurations, 0.5), p95Ms: percentile(agentDurations, 0.95) },
+          recent: agentUsage.slice(-100),
+        },
         costGate: { exceeded: totals.costGateExceeded, recent: costGateUsage.slice(-100) },
         tts: { total: totals.ttsCalls, characters: totals.ttsCharacters, estimatedCostCny: totals.ttsCostCny, recent: ttsUsage.slice(-100) },
         daily: { ...daily },
@@ -324,6 +374,7 @@ const createOperationalMetrics = (options = {}) => {
         runDurations: runUsage.map((item) => item.durationMs).filter((v) => Number.isFinite(v) && v >= 0),
         runFirstEventLatencies: runUsage.map((item) => item.firstEventMs).filter((v) => Number.isFinite(v) && v >= 0),
         decisionLatencies: decisionUsage.map((item) => item.latencyMs).filter((v) => Number.isFinite(v) && v >= 0),
+        agentDurations: agentUsage.map((item) => item.durationMs).filter((v) => Number.isFinite(v) && v >= 0),
       };
     },
     flush,

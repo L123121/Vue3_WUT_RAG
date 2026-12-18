@@ -62,6 +62,9 @@ describe('IntentRouter.fastRoute', () => {
     ['多步-综合对比', '综合对比一下两个方案', INTENT_TYPES.COMPLEX_TASK],
     ['多步-规划时间线', '帮我规划考研时间线', INTENT_TYPES.COMPLEX_TASK],
     ['多步-权衡', '帮我权衡一下利弊', INTENT_TYPES.COMPLEX_TASK],
+    ['记忆召回-偏好', '我的偏好是什么', INTENT_TYPES.COMPLEX_TASK],
+    ['记忆召回-上次说过', '我上次说过什么', INTENT_TYPES.COMPLEX_TASK],
+    ['记忆召回-还记得我', '你还记得我喜欢什么吗', INTENT_TYPES.COMPLEX_TASK],
   ];
 
   for (const [desc, input, intent] of agentCases) {

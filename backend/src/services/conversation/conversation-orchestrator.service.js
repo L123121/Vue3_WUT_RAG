@@ -153,16 +153,37 @@ class ConversationOrchestrator {
       this._readMemory(context.userId, message),
     ]);
     const route = routing?.route || (GREETING_PATTERN.test(String(message || "").trim()) ? "chat" : "rag");
-    // Agent 链路不自动注入记忆：buildDecisionMessages 会丢弃 history 中的 system 消息，
+    // Agent 链路不自动注入历史记忆：buildDecisionMessages 会丢弃 history 中的 system 消息，
     // 注入本就到不了模型；改由模型按需调用 search_memory 工具拉取（按需拉取代自动注入）。
+    // 用户画像稳定性高且体积小，提取出来作为 Agent 动态后缀的一部分（类比 NanZi LTM 注入）。
     const isAgentRoute = route === "agent" && this.agentService?.enabled === true;
     const enrichedHistory = !isAgentRoute && memoryContext
-      ? [
-        { role: "system", content: `以下是经用户授权保存的历史信息，仅用于个性化当前回答：\n${memoryContext}` },
-        ...safeHistory,
-      ]
+      ? this._withMemoryHistory(safeHistory, memoryContext)
       : safeHistory;
-    return { routing, route, history: enrichedHistory };
+    return {
+      routing,
+      route,
+      history: enrichedHistory,
+      memoryContext,
+      profileContext: isAgentRoute ? this._extractProfileSection(memoryContext) : "",
+    };
+  }
+
+  _withMemoryHistory(history, memoryContext) {
+    if (!memoryContext) return history;
+    return [
+      { role: "system", content: `以下是经用户授权保存的历史信息，仅用于个性化当前回答：\n${memoryContext}` },
+      ...history,
+    ];
+  }
+
+  /** 从 buildMemoryContext 输出中提取 [用户信息] 段（仅画像，不含长期记忆/短期摘要） */
+  _extractProfileSection(memoryContext) {
+    if (!memoryContext) return "";
+    const section = String(memoryContext)
+      .split(/\n\n+/)
+      .find((part) => part.trim().startsWith("[用户信息]"));
+    return section ? section.trim() : "";
   }
 
   /**
@@ -262,12 +283,16 @@ class ConversationOrchestrator {
     if (prepared.route === "chat") {
       result = await this._chatReply(message, prepared.history, context);
     } else if (prepared.route === "agent" && this.agentService.enabled) {
+      const agentContext = prepared.profileContext
+        ? { ...context, memoryProfile: prepared.profileContext }
+        : context;
       try {
-        result = await this.agentService.chat(message, prepared.history, context);
+        result = await this.agentService.chat(message, prepared.history, agentContext);
       } catch (err) {
         if (!err?.agentShouldFallback) throw err;
         logEvent("warn", "conversation_agent_fallback", { error: err.message });
-        result = await this.ragService.chat(message, prepared.history, context);
+        // 降级回 RAG 时补回完整记忆注入（Agent 路由本身不注入历史记忆）
+        result = await this.ragService.chat(message, this._withMemoryHistory(prepared.history, prepared.memoryContext), context);
         prepared.routing = this._agentFallbackRouting(prepared.routing);
       }
     } else {
@@ -328,7 +353,10 @@ class ConversationOrchestrator {
         // agent 自己已经检索过知识库时，失败后再跑一遍完整 RAG 就是重复的
         // 一次检索（成本翻倍且来源会重复）。记录是否已检索，决定要不要降级。
         let agentAlreadyRetrieved = false;
-        for await (const event of this.agentService.chatStream(message, prepared.history, context)) {
+        const agentContext = prepared.profileContext
+          ? { ...context, memoryProfile: prepared.profileContext }
+          : context;
+        for await (const event of this.agentService.chatStream(message, prepared.history, agentContext)) {
           if (event.type === "error") {
             agentFailed = true;
             logEvent("warn", "conversation_agent_stream_fallback", { error: event.error?.message });
@@ -363,7 +391,7 @@ class ConversationOrchestrator {
         }
       }
 
-      for await (const event of this.ragService.chatStream(message, prepared.history, context)) {
+      for await (const event of this.ragService.chatStream(message, this._withMemoryHistory(prepared.history, prepared.memoryContext), context)) {
         if (event.type === "content" && !event.done) fullReply += event.content || "";
         yield event.type === "trace" ? { ...event, channel: event.channel || "rag" } : event;
       }

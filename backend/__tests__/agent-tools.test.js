@@ -765,6 +765,18 @@ describe('AgentService 会话记忆（L3）', () => {
     expect(prefix1).not.toContain('洛必达');
     expect(s1.slice(s1.indexOf(CACHE_BOUNDARY) + CACHE_BOUNDARY.length)).toContain('洛必达');
   });
+
+  it('buildDecisionMessages：memoryProfile 作为动态后缀且位于缓存边界之后', () => {
+    const { CACHE_BOUNDARY } = require('../src/services/llm/prompt-layers.service');
+    const messages = agentMod.buildDecisionMessages('你好', [], { memoryProfile: '[用户信息]\n- major: 软件工程' });
+    const system = messages.find(m => m.role === 'system').content;
+    expect(system).toContain(CACHE_BOUNDARY);
+    const prefix = system.slice(0, system.indexOf(CACHE_BOUNDARY));
+    expect(prefix).not.toContain('软件工程');
+    const suffix = system.slice(system.indexOf(CACHE_BOUNDARY) + CACHE_BOUNDARY.length);
+    expect(suffix).toContain('当前用户画像');
+    expect(suffix).toContain('软件工程');
+  });
 });
 
 describe('AgentService 2026-08-15 优化', () => {
@@ -829,6 +841,32 @@ describe('AgentService 2026-08-15 优化', () => {
     };
     const svc = new agentMod.AgentService(fakeAi);
     await expect(svc.chat('图书馆怎么借书', [])).rejects.toMatchObject({ agentShouldFallback: true });
+  });
+
+  it('chat()：Agent 遥测写入运营指标（工具调用/失败数/收尾原因）', async () => {
+    const { operationalMetrics } = require('../src/services/observability/operational-metrics.service');
+    const spy = vi.spyOn(operationalMetrics, 'recordAgentRun');
+    try {
+      const fakeAi = {
+        async *getCompletionStream(message, history, opts) {
+          if (opts.tools && opts.tools.length > 0 && !opts.messages?.some((m) => m.role === 'tool')) {
+            yield { content: '', done: true, tool_calls: [{ id: 'tel-1', function: { name: 'test_echo', arguments: '{"text":"fail"}' } }] };
+            return;
+          }
+          yield { content: '最终回答', done: false };
+          yield { content: '', done: true };
+        },
+      };
+      const svc = new agentMod.AgentService(fakeAi);
+      await svc.chat('测试遥测', []);
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({
+        finishReason: 'tool_assisted',
+        toolCalls: 1,
+        toolFailures: 1,
+      }));
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('chatStream：知识库工具命中时透传 sources 事件', async () => {

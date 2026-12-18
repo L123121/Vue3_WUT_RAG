@@ -159,6 +159,30 @@ function recordStageSpan({ name, durationMs, success = true, attributes = {}, tr
   }
 }
 
+/**
+ * 通用子 span：已结束的操作（带 durationMs）用显式时间戳补 span，
+ * 父 span 取当前活跃上下文（HTTP 根 span），供 Agent 轮次/工具调用等复用。
+ */
+function recordSpan({ name, durationMs, success = true, attributes = {}, traceId = null }) {
+  if (!sdk || !name) return;
+  try {
+    const tracer = api.trace.getTracer(TRACER_NAME);
+    const endedAt = Date.now();
+    const startedAt = endedAt - Math.max(0, Math.round(Number(durationMs) || 0));
+    const span = tracer.startSpan(name, {
+      startTime: startedAt,
+      attributes: scalarAttributes({
+        'app.trace_id': traceId || undefined,
+        ...attributes,
+      }),
+    });
+    if (!success) span.setStatus({ code: api.SpanStatusCode.ERROR, message: `${name} failed` });
+    span.end(endedAt);
+  } catch {
+    // 埋点永不影响主流程
+  }
+}
+
 /** LLM 流式 span：生成器无法用 startActiveSpan 包裹，手动起 span（父取活跃上下文），end 交给调用方 finally */
 function startLlmSpan(provider, opts = {}) {
   if (!sdk) return null;
@@ -204,6 +228,7 @@ module.exports = {
   withActiveSpan,
   withHttpRootSpan,
   recordStageSpan,
+  recordSpan,
   startLlmSpan,
   setLlmUsage,
   endLlmSpan,

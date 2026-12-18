@@ -70,6 +70,7 @@ function renderPrometheusMetrics(data) {
   const {
     totals = {}, dailyCostCny = 0, httpDurations = [], llmLatencies = [],
     runDurations = [], runFirstEventLatencies = [], decisionLatencies = [], memory = null, uptimeSeconds = null, eventLoop = null,
+    agentDurations = [], agentFinishReasons = {},
   } = data || {};
 
   const lines = [];
@@ -85,6 +86,17 @@ function renderPrometheusMetrics(data) {
   lines.push(...counterFamily('run_fallbacks_total', 'Total runs that fell back to another chain', totals.runFallbacks || 0));
   lines.push(...histogramFamily('run_duration_ms', 'Conversation/agent run duration in milliseconds', runDurations, LATENCY_BUCKETS_MS));
   lines.push(...histogramFamily('run_first_event_ms', 'Time to first RunEvent in milliseconds', runFirstEventLatencies, LATENCY_BUCKETS_MS));
+
+  lines.push(...counterFamily('agent_runs_total', 'Total tool-scheduling agent runs recorded', totals.agentRuns || 0));
+  lines.push(...counterFamily('agent_tool_calls_total', 'Total tool calls executed by the tool-scheduling agent', totals.agentToolCalls || 0));
+  lines.push(...counterFamily('agent_tool_failures_total', 'Total failed tool calls executed by the tool-scheduling agent', totals.agentToolFailures || 0));
+  lines.push(...counterFamily('agent_self_repairs_total', 'Total accepted agent self-repair rewrites', totals.agentSelfRepairs || 0));
+  lines.push(`# HELP ${METRIC_PREFIX}agent_runs_by_finish_reason_total Agent runs by finish reason`);
+  lines.push(`# TYPE ${METRIC_PREFIX}agent_runs_by_finish_reason_total counter`);
+  for (const [reason, count] of Object.entries(agentFinishReasons)) {
+    lines.push(counterLine('agent_runs_by_finish_reason_total', count, { finish_reason: reason }));
+  }
+  lines.push(...histogramFamily('agent_duration_ms', 'Agent tool-scheduling run duration in milliseconds', agentDurations, LATENCY_BUCKETS_MS));
 
   lines.push(...counterFamily('decision_calls_total', 'Total Jev/System One decision calls recorded', totals.decisionCalls || 0));
   lines.push(...counterFamily('decision_successes_total', 'Total successful Jev/System One decisions', totals.decisionSuccesses || 0));
@@ -176,6 +188,10 @@ function collectPrometheusSnapshot() {
       abortedRuns: snapshot.runs?.aborted || 0,
       runToolCalls: snapshot.runs?.toolCalls || 0,
       runFallbacks: snapshot.runs?.fallbacks || 0,
+      agentRuns: snapshot.agent?.runs || 0,
+      agentToolCalls: snapshot.agent?.toolCalls || 0,
+      agentToolFailures: snapshot.agent?.toolFailures || 0,
+      agentSelfRepairs: snapshot.agent?.selfRepairs || 0,
       decisionCalls: snapshot.decisions?.total || 0,
       decisionSuccesses: snapshot.decisions?.successes || 0,
       decisionFallbacks: snapshot.decisions?.fallbacks || 0,
@@ -188,6 +204,8 @@ function collectPrometheusSnapshot() {
     runDurations: raw.runDurations,
     runFirstEventLatencies: raw.runFirstEventLatencies,
     decisionLatencies: raw.decisionLatencies,
+    agentDurations: raw.agentDurations || [],
+    agentFinishReasons: snapshot.agent?.finishReasons || {},
     memory: process.memoryUsage(),
     uptimeSeconds: process.uptime(),
     eventLoop,

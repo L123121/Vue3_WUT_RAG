@@ -2,6 +2,7 @@
 
 const { redis: store } = require("./memory-store.service");
 const { parseRedisList } = require("./helpers");
+const { withMemoryLock } = require("./long-term-memory");
 const { logEvent } = require('../observability/observability.service');
 const costBudget = require('../llm/cost-budget.service');
 
@@ -16,24 +17,27 @@ class ShortTermMemory {
 
   async save(userId, summary) {
     const key = `memory:${userId}:short_term`;
-    const raw = await store.lrange(key, 0, -1);
-    const list = parseRedisList(raw);
+    // 读改写（lrange → del → rpush）必须串行：同一用户并发请求下无锁会互相覆盖
+    return withMemoryLock(key, async () => {
+      const raw = await store.lrange(key, 0, -1);
+      const list = parseRedisList(raw);
 
-    list.push({
-      content: summary,
-      timestamp: new Date().toISOString(),
-    });
+      list.push({
+        content: summary,
+        timestamp: new Date().toISOString(),
+      });
 
-    if (list.length > COMPRESS_THRESHOLD && this.aiService && !process.env.VITEST) {
-      await this._compressAndReplace(list);
-    } else {
-      while (list.length > MAX_SHORT_TERM) {
-        list.shift();
+      if (list.length > COMPRESS_THRESHOLD && this.aiService && !process.env.VITEST) {
+        await this._compressAndReplace(list);
+      } else {
+        while (list.length > MAX_SHORT_TERM) {
+          list.shift();
+        }
       }
-    }
 
-    await store.del(key);
-    await store.rpush(key, JSON.stringify(list));
+      await store.del(key);
+      await store.rpush(key, JSON.stringify(list));
+    });
   }
 
   async _compressAndReplace(list) {
@@ -78,7 +82,10 @@ class ShortTermMemory {
   }
 
   async clear(userId) {
-    await store.del(`memory:${userId}:short_term`);
+    const key = `memory:${userId}:short_term`;
+    return withMemoryLock(key, async () => {
+      await store.del(key);
+    });
   }
 }
 

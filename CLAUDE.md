@@ -492,6 +492,15 @@ chat.store（聚合层）→ 页面统一接口
 - ④ 身份不信任模型入参：`search_memory` schema 不含 `userId` 且 `additionalProperties:false`（模型传 userId 直接参数校验拒绝），handler 只读服务端 `context.userId`，未登录不查库；`tool-policy` 的 `LEGACY_TOOLS` 补 `search_memory` 条目
 - 测试：新增 `prompt-layers.test.js`(5)、orchestrator +3（Agent 不注入记忆 / 流异常仍落记忆 / 提前断开仍落记忆）、memory +2、agent-tools +2；受影响 12 个后端测试文件 161 用例通过、`lint:check` 清零
 
+**32. Agent 记忆闭环 + 可观测性接入（2026-12-18）**
+
+- ① 记忆召回路由：`intent-router.fastRoute` 新增"我的偏好/上次说过/还记得我"类规则 → `route=agent`，让回忆类问题进入 `search_memory` 工具链路（此前默认 chat 兜底且 chat 全量注入记忆）
+- ② Agent 画像可见：`ConversationOrchestrator._prepare` 从 `buildMemoryContext` 提取 `[用户信息]` 段作为 `memoryProfile` 随 context 透传，`buildDecisionMessages` 将其放入动态后缀（缓存边界之后）；Agent 降级回 RAG 时补回完整记忆注入
+- ③ `search_memory` 支持 `scope=all|long_term|short_term`，可返回长期记忆 + `[近期对话摘要]`（`MemoryService.searchMemories` 返回 `recentText`）
+- ④ 短期记忆并发修复：`ShortTermMemory.save/clear` 接入用户级 `withMemoryLock`（原 lrange→del→rpush 无锁读改写会并发覆盖），新增 5 并发写入用例
+- ⑤ Agent 遥测：`operationalMetrics.recordAgentRun`（runs/toolCalls/toolFailures/selfRepairs/finishReasons/duration）经 Prometheus 输出 `agent_*` 计数器与 `agent_duration_ms` 直方图；OTel 新增通用 `recordSpan`，Agent 每次工具调用记 `agent.tool <name>` span、收尾记 `agent.turn` span（finishReason/rounds/失败数/自愈属性）
+- 测试：intent-router +3、memory +2（scope/并发锁）、orchestrator +1（降级补回记忆）并更新画像透传断言、agent-tools +2（画像分层/遥测）、operational-metrics/prometheus/otel 各 +1；相关 8 个后端测试文件 139 用例通过、fast 套件 82/83（唯一失败仍为缺 `AI_API_KEY` 的 rag-pipeline e2e，既有环境依赖）、lint 清零
+
 
 ### ❌ 尝试但退回
 

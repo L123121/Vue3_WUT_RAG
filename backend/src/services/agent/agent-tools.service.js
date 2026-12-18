@@ -145,7 +145,7 @@ const builtinTools = [
 
   {
     name: 'search_memory',
-    description: '检索当前登录用户的长期记忆（偏好、错误反馈、事实、外部参考）。当用户询问“我的偏好”“上次说过什么”“我之前提到过…”或需要个性化回答但上下文缺少相关信息时使用；只能查询当前用户自己的记忆。',
+    description: '检索当前登录用户的个人记忆与近期对话摘要：长期记忆含偏好、错误反馈、事实、外部参考；也可返回近期对话摘要。当用户询问“我的偏好”“上次说过什么”“我之前提到过…”或需要个性化回答但上下文缺少相关信息时使用；只能查询当前用户自己的记忆。',
     category: '记忆',
     source: TOOL_SOURCES.BUILTIN,
     timeoutMs: TIMEOUT_LOCAL,
@@ -160,11 +160,16 @@ const builtinTools = [
         type: {
           type: 'string',
           enum: ['preference', 'feedback', 'fact', 'reference'],
-          description: '按记忆类型过滤（可选）',
+          description: '按长期记忆类型过滤（可选）',
+        },
+        scope: {
+          type: 'string',
+          enum: ['all', 'long_term', 'short_term'],
+          description: '检索范围：all=长期记忆+近期对话摘要（默认），long_term=仅长期记忆，short_term=仅近期对话摘要',
         },
         limit: {
           type: 'integer',
-          description: '返回条数，1-10，默认 5',
+          description: '长期记忆返回条数，1-10，默认 5',
         },
       },
       additionalProperties: false,
@@ -181,21 +186,26 @@ const builtinTools = [
       try {
         const result = await getMemoryService().searchMemories(userId, args.query || '', {
           type: args.type,
+          scope: args.scope,
           limit: args.limit,
         });
-        if (!result.items.length) {
+        if (!result.text) {
           return {
             ok: true,
-            content: '检索结果：没有找到与该问题相关的个人长期记忆。',
+            content: '检索结果：没有找到与该问题相关的个人记忆或近期对话摘要。',
             uiSummary: '个人记忆检索完成，未命中',
-            data: { count: 0 },
+            data: { count: 0, hasRecent: false },
           };
         }
+        const hasRecent = Boolean(result.recentText);
+        const summaryParts = [];
+        if (result.items.length > 0) summaryParts.push(`长期记忆 ${result.items.length} 条`);
+        if (hasRecent) summaryParts.push('近期对话摘要');
         return {
           ok: true,
           content: `检索结果：\n${result.text}`,
-          uiSummary: `个人记忆检索完成，命中 ${result.items.length} 条`,
-          data: { count: result.items.length },
+          uiSummary: `个人记忆检索完成（${summaryParts.join(' + ')}）`,
+          data: { count: result.items.length, hasRecent },
         };
       } catch (err) {
         return { ok: false, content: `个人记忆检索失败：${err.message}`, uiSummary: '个人记忆检索失败', data: null };

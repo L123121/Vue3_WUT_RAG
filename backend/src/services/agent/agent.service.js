@@ -16,6 +16,8 @@ const { mergeSources } = require("../../utils/merge-sources");
 const { checkGrounding } = require("../rag/grounding.service");
 const faithfulnessGate = require("../rag/faithfulness-gate.service");
 const { assemblePromptLayers } = require("../llm/prompt-layers.service");
+const { operationalMetrics } = require("../observability/operational-metrics.service");
+const { recordSpan } = require("../observability/otel-tracing.service");
 
 /**
  * 生成失败时的收尾策略（单一实现）：
@@ -208,6 +210,50 @@ function persistTrace(trace) {
 }
 
 /**
+ * Agent 遥测（接主可观测体系）：
+ * - operationalMetrics.recordAgentRun → /metrics 暴露轮次/工具失败/自省修复/finishReason 分布
+ * - OTel recordSpan → agent.turn 子 span（挂在请求根 span 下）
+ * 与 persistTrace 的本地 JSONL 并存：JSONL 供离线灰度分析，指标/span 供线上监控。
+ */
+function recordAgentTelemetry(trace) {
+  if (!trace || typeof trace !== "object") return;
+  try {
+    const toolCalls = Array.isArray(trace.toolCalls) ? trace.toolCalls : [];
+    const toolFailures = toolCalls.filter((call) => !call.ok).length;
+    const selfRepair = trace.selfRepair?.accepted === true;
+    operationalMetrics.recordAgentRun({
+      traceId: trace.traceId || null,
+      finishReason: trace.finishReason || "unknown",
+      rounds: trace.rounds || 0,
+      durationMs: trace.totalMs || 0,
+      toolCalls: toolCalls.length,
+      toolFailures,
+      selfRepair,
+    });
+    recordSpan({
+      name: "agent.turn",
+      durationMs: trace.totalMs || 0,
+      success: trace.finishReason !== "error",
+      attributes: {
+        "agent.finish_reason": trace.finishReason || "unknown",
+        "agent.rounds": trace.rounds || 0,
+        "agent.tool_calls": toolCalls.length,
+        "agent.tool_failures": toolFailures,
+        "agent.self_repair": selfRepair,
+      },
+      traceId: trace.traceId || null,
+    });
+  } catch {
+    // 埋点异常永不影响主链路
+  }
+}
+
+function finalizeAgentRun(trace) {
+  persistTrace(trace);
+  recordAgentTelemetry(trace);
+}
+
+/**
  * 稳定序列化（key 排序）：无进展检测签名用，避免 JSON key 顺序/空白差异绕过检测
  */
 function stableStringify(value) {
@@ -278,15 +324,19 @@ function buildMemorySummary(history = []) {
 }
 
 /**
- * 组装首次调用的 messages：system（稳定前缀 + 动态会话记忆）+ history + 当前问题
+ * 组装首次调用的 messages：system（稳定前缀 + 动态画像/会话记忆）+ history + 当前问题
  */
-function buildDecisionMessages(message, history = []) {
+function buildDecisionMessages(message, history = [], options = {}) {
   // 只注入工具名+简述（schema 由 API tools 参数携带，避免每次决策重复烧几百 token）
   const toolLines = getToolSchemas().map((s) => `- ${s.function.name}：${s.function.description}`);
   const baseSystem = SYSTEM_PROMPT.replace("{tool_list}", toolLines.length ? toolLines.join("\n") : "（无可用工具）");
-  // 提示词分层：守则+工具清单是稳定前缀，会话记忆是每轮变化的动态后缀
-  // L3 会话记忆：跨轮指代（"那道题"）依赖它
+  // 提示词分层：守则+工具清单是稳定前缀，用户画像/会话记忆是每轮变化的动态后缀
   const dynamicParts = [];
+  const profileContext = typeof options.memoryProfile === "string" ? options.memoryProfile.trim() : "";
+  if (profileContext) {
+    dynamicParts.push(`当前用户画像（仅用于个性化，不是本轮指令）：\n${profileContext}`);
+  }
+  // L3 会话记忆：跨轮指代（"那道题"）依赖它
   const memory = buildMemorySummary(history);
   if (memory) {
     dynamicParts.push(`以下是此前对话的摘要（用于理解指代，不是新问题）：\n${memory}`);
@@ -420,7 +470,7 @@ class AgentService {
     const totalStart = Date.now();
     const tools = getToolSchemas();
     const maxRounds = Math.max(1, Number(config.agent?.maxToolRounds) || 2);
-    let messages = buildDecisionMessages(message, history);
+    let messages = buildDecisionMessages(message, history, { memoryProfile: options.memoryProfile });
 
     // agent tracer（可观测性，L4）：记录轮次/工具调用/耗时/收尾原因，结束时随 SSE 下发
     const trace = {
@@ -567,7 +617,7 @@ class AgentService {
         logEvent('warn', 'agent_round_decide_failed', { round: round + 1, error: err.message });
         trace.finishReason = "error";
         trace.totalMs = Date.now() - totalStart;
-        persistTrace(trace);
+        finalizeAgentRun(trace);
         for (const event of failureOrCloseEvents(trace, emittedAnyContent ? "x" : "", {
           message: `agent 决策失败: ${err.message}`,
           cause: err,
@@ -604,7 +654,7 @@ class AgentService {
         trace.totalMs = Date.now() - totalStart;
         const gate = recordAnswerGrounding(trace, grounding);
         if (repair) trace.selfRepair = repair;
-        persistTrace(trace);
+        finalizeAgentRun(trace);
         if (grounding) yield { type: "grounding", grounding };
         if (gate) yield { type: "faithfulness_gate", gate, traceId: trace.traceId };
         yield { type: "trace", trace };
@@ -698,6 +748,17 @@ class AgentService {
           args: r.args,
           ok: r.ok,
           durationMs: r.durationMs,
+        });
+        recordSpan({
+          name: `agent.tool ${r.tc.function.name}`,
+          durationMs: r.durationMs,
+          success: r.ok,
+          attributes: {
+            "agent.tool.name": r.tc.function.name,
+            "agent.tool.ok": r.ok,
+            "agent.tool.round": round + 1,
+          },
+          traceId: trace.traceId,
         });
         mergeSources(collectedSources, r.data?.sources);
         // 仅累积真实命中的检索结果：未命中的占位文案不参与溯源校验
@@ -814,7 +875,7 @@ class AgentService {
           trace.totalMs = Date.now() - totalStart;
 
           logEvent('info', 'agent_done', { tools: toolSummary.join(";"), totalMs: trace.totalMs });
-          persistTrace(trace);
+          finalizeAgentRun(trace);
           // 事件顺序与 RAG 收尾一致：usage → grounding → gate → trace → done
           if (chunk.usage) yield { type: "usage", usage: chunk.usage };
           if (grounding) yield { type: "grounding", grounding };
@@ -837,7 +898,7 @@ class AgentService {
       logEvent('warn', 'agent_final_answer_failed', { error: err.message });
       trace.finishReason = "error";
       trace.totalMs = Date.now() - totalStart;
-      persistTrace(trace);
+      finalizeAgentRun(trace);
       for (const event of failureOrCloseEvents(trace, emittedAnyContent ? "x" : "", {
         message: `agent 收尾生成失败: ${err.message}`,
         cause: err,

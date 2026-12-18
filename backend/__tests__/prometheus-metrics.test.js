@@ -55,6 +55,21 @@ describe('prometheus-metrics.service', () => {
     });
   });
 
+  it('渲染 Agent 工具调度指标与 finish_reason 标签', () => {
+    const out = renderPrometheusMetrics({
+      totals: { agentRuns: 3, agentToolCalls: 5, agentToolFailures: 2, agentSelfRepairs: 1 },
+      agentFinishReasons: { direct_answer: 2, no_progress: 1 },
+      agentDurations: [100, 300],
+    });
+    expect(out).toContain(`${METRIC_PREFIX}agent_runs_total 3`);
+    expect(out).toContain(`${METRIC_PREFIX}agent_tool_calls_total 5`);
+    expect(out).toContain(`${METRIC_PREFIX}agent_tool_failures_total 2`);
+    expect(out).toContain(`${METRIC_PREFIX}agent_self_repairs_total 1`);
+    expect(out).toContain(`${METRIC_PREFIX}agent_runs_by_finish_reason_total{finish_reason="direct_answer"} 2`);
+    expect(out).toContain(`${METRIC_PREFIX}agent_runs_by_finish_reason_total{finish_reason="no_progress"} 1`);
+    expect(out).toContain(`${METRIC_PREFIX}agent_duration_ms_count 2`);
+  });
+
   it('escapeLabelValue 转义引号/反斜杠/换行', () => {
     expect(escapeLabelValue('a"b\\c\nd')).toBe('a\\"b\\\\c\\nd');
   });

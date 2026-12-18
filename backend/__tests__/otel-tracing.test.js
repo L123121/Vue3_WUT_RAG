@@ -85,6 +85,14 @@ describe('otel-tracing.service', () => {
           attributes: { candidates: 10 },
           traceId: 'rag-local-id',
         });
+        // Agent 工具/轮次 span：通用 recordSpan，同样挂在根 span 下
+        otel.recordSpan({
+          name: 'agent.tool search_knowledge_base',
+          durationMs: 15,
+          success: false,
+          attributes: { 'agent.tool.name': 'search_knowledge_base', 'agent.tool.ok': false },
+          traceId: 'agent-local-id',
+        });
       });
       resMock.finishHandler(); // 请求结束 → 根 span 收口
 
@@ -97,7 +105,7 @@ describe('otel-tracing.service', () => {
 
       // Windows 上 resource 异步属性解析需 ~50-100ms，轮询等待导出完成再断言
       const deadline = Date.now() + 3000;
-      while (exporter.getFinishedSpans().length < 3 && Date.now() < deadline) {
+      while (exporter.getFinishedSpans().length < 4 && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 20));
       }
       // 先取出快照再 shutdown：InMemorySpanExporter.shutdown() 会清空缓冲区
@@ -108,11 +116,18 @@ describe('otel-tracing.service', () => {
       const names = spans.map((s) => s.name);
       expect(names.some((n) => n.startsWith('HTTP POST /api/chat'))).toBe(true);
       expect(names).toContain('rag.stage retrieve');
+      expect(names).toContain('agent.tool search_knowledge_base');
       expect(names).toContain('failing.op');
 
       const root = spans.find((s) => s.name.startsWith('HTTP POST'));
       const stage = spans.find((s) => s.name === 'rag.stage retrieve');
       expect(stage.spanContext().traceId).toBe(root.spanContext().traceId);
+      const toolSpan = spans.find((s) => s.name === 'agent.tool search_knowledge_base');
+      expect(toolSpan.spanContext().traceId).toBe(root.spanContext().traceId);
+      expect(toolSpan.attributes['agent.tool.name']).toBe('search_knowledge_base');
+      expect(toolSpan.attributes['agent.tool.ok']).toBe(false);
+      expect(toolSpan.attributes['app.trace_id']).toBe('agent-local-id');
+      expect(toolSpan.status.code).toBe(2); // SpanStatusCode.ERROR
       expect(root.attributes['http.response.status_code']).toBe(200);
       expect(stage.attributes['rag.stage.name']).toBe('retrieve');
       expect(stage.attributes.candidates).toBe(10);

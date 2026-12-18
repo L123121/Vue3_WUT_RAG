@@ -50,6 +50,24 @@ describe('operational-metrics.service', () => {
     expect(metrics.rawSamples()).toMatchObject({ runDurations: [100, 300], runFirstEventLatencies: [20, 40] });
   });
 
+  it('聚合 Agent 工具调度指标：工具失败率、自省修复与 finishReason 分布', () => {
+    const metrics = createOperationalMetrics({ now: () => Date.parse('2026-08-18T12:00:00.000Z') });
+    metrics.recordAgentRun({ finishReason: 'tool_assisted', rounds: 2, durationMs: 400, toolCalls: 2, toolFailures: 1, selfRepair: true, traceId: 'a1' });
+    metrics.recordAgentRun({ finishReason: 'direct_answer', rounds: 1, durationMs: 100, toolCalls: 0, toolFailures: 0 });
+
+    const snapshot = metrics.snapshot();
+    expect(snapshot.agent).toMatchObject({
+      runs: 2,
+      toolCalls: 2,
+      toolFailures: 1,
+      selfRepairs: 1,
+      finishReasons: { tool_assisted: 1, direct_answer: 1 },
+      duration: { p50Ms: 100, p95Ms: 400 },
+    });
+    expect(snapshot.agent.toolFailureRate).toBeCloseTo(0.5);
+    expect(metrics.rawSamples().agentDurations).toEqual([400, 100]);
+  });
+
   it('聚合 Jev 决策成功、shadow、超时和降级指标', () => {
     const metrics = createOperationalMetrics({ now: () => Date.parse('2026-08-18T12:00:00.000Z') });
     metrics.recordDecision({ status: 'success', mode: 'shadow', latencyMs: 80, traceId: 'trace-1' });

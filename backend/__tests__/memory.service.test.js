@@ -112,6 +112,13 @@ describe("MemoryService", () => {
       const ms = new MemoryService();
       expect(await ms.getShortTerm("nonexistent")).toBe("");
     });
+
+    it("并发保存不丢更新（用户级写队列）", async () => {
+      const ms = new MemoryService();
+      await Promise.all([1, 2, 3, 4, 5].map((i) => ms.saveShortTerm("u_race", "并发记忆" + i)));
+      const result = await ms.getShortTerm("u_race");
+      for (let i = 1; i <= 5; i++) expect(result).toContain("并发记忆" + i);
+    });
   });
 
   describe("长期记忆", () => {
@@ -156,7 +163,26 @@ describe("MemoryService", () => {
   describe("按需记忆检索（search_memory 工具）", () => {
     it("无 userId 返回空结果", async () => {
       const ms = new MemoryService();
-      expect(await ms.searchMemories(null, "偏好")).toEqual({ items: [], text: "" });
+      expect(await ms.searchMemories(null, "偏好")).toEqual({ items: [], recentText: "", text: "" });
+    });
+
+    it("scope 控制长期记忆与近期对话摘要的检索范围", async () => {
+      const ms = new MemoryService();
+      await ms.addLongTerm("u_q3", { type: "preference", content: "喜欢图表" });
+      await ms.saveShortTerm("u_q3", "用户问：成绩查询\n助手答：已说明");
+
+      const all = await ms.searchMemories("u_q3", "", { scope: "all" });
+      expect(all.text).toContain("[偏好] 喜欢图表");
+      expect(all.text).toContain("[近期对话摘要]");
+      expect(all.recentText).toContain("成绩查询");
+
+      const recentOnly = await ms.searchMemories("u_q3", "", { scope: "short_term" });
+      expect(recentOnly.items).toEqual([]);
+      expect(recentOnly.text).toContain("[近期对话摘要]");
+
+      const longOnly = await ms.searchMemories("u_q3", "", { scope: "long_term" });
+      expect(longOnly.items).toHaveLength(1);
+      expect(longOnly.recentText).toBe("");
     });
 
     it("按用户隔离，支持类型过滤与条数上限", async () => {
