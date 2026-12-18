@@ -152,13 +152,16 @@ class ConversationOrchestrator {
       this.routeIntent(message, context, safeHistory),
       this._readMemory(context.userId, message),
     ]);
-    const enrichedHistory = memoryContext
+    const route = routing?.route || (GREETING_PATTERN.test(String(message || "").trim()) ? "chat" : "rag");
+    // Agent 链路不自动注入记忆：buildDecisionMessages 会丢弃 history 中的 system 消息，
+    // 注入本就到不了模型；改由模型按需调用 search_memory 工具拉取（按需拉取代自动注入）。
+    const isAgentRoute = route === "agent" && this.agentService?.enabled === true;
+    const enrichedHistory = !isAgentRoute && memoryContext
       ? [
         { role: "system", content: `以下是经用户授权保存的历史信息，仅用于个性化当前回答：\n${memoryContext}` },
         ...safeHistory,
       ]
       : safeHistory;
-    const route = routing?.route || (GREETING_PATTERN.test(String(message || "").trim()) ? "chat" : "rag");
     return { routing, route, history: enrichedHistory };
   }
 
@@ -209,6 +212,22 @@ class ConversationOrchestrator {
     }
   }
 
+  /**
+   * 回合收尾收敛（移植自 NanZi PipelineRunner 的 FinalizeStep 保证）：
+   * 不论正常结束、客户端中断还是异常，都统一落记忆并记录收尾日志，
+   * 不再依赖各分支在 return 前手写保存（漏一条分支就丢记忆）。
+   */
+  _finalizeTurn({ userId, message, reply, route, startedAt, failed = false, aborted = false }) {
+    this._saveMemory(userId, message, reply);
+    logEvent("info", "conversation_turn_finalized", {
+      route: route || null,
+      durationMs: startedAt ? Date.now() - startedAt : null,
+      replyChars: String(reply || "").length,
+      failed,
+      aborted,
+    });
+  }
+
   _intentResult(routing) {
     if (!routing) return null;
     return {
@@ -236,6 +255,7 @@ class ConversationOrchestrator {
   }
 
   async chat(message, history = [], context = {}) {
+    const startedAt = Date.now();
     const prepared = await this._prepare(message, history, context);
     let result;
 
@@ -256,88 +276,115 @@ class ConversationOrchestrator {
 
     const intent = this._intentResult(prepared.routing);
     if (intent) result.intent = intent;
-    this._saveMemory(context.userId, message, result.reply);
+    this._finalizeTurn({
+      userId: context.userId,
+      message,
+      reply: result.reply,
+      route: prepared.routing?.route || prepared.route,
+      startedAt,
+    });
     return result;
   }
 
   async *chatStream(message, history = [], context = {}) {
     const prepared = await this._prepare(message, history, context);
+    const startedAt = Date.now();
     let fullReply = "";
+    let finalReply = "";
+    let failed = false;
+    let draft = emptyDraft();
 
-    if (prepared.routing?.decision) {
-      yield { type: "decision", decision: prepared.routing.decision };
-    }
-    if (prepared.routing) {
-      yield { type: "intent", intent: this._intentResult(prepared.routing) };
-    }
+    try {
+      if (prepared.routing?.decision) {
+        yield { type: "decision", decision: prepared.routing.decision };
+      }
+      if (prepared.routing) {
+        yield { type: "intent", intent: this._intentResult(prepared.routing) };
+      }
 
-    if (prepared.route === "chat") {
-      const systemPrompt = "你是一个友好的校园助手，名字叫\"武理小精灵\"，回答要简洁亲切。";
-      const stream = this.aiService.getCompletionStream(message, [
-        { role: "system", content: systemPrompt },
-        ...prepared.history,
-      ], { signal: context.signal });
-      for await (const chunk of stream) {
-        if (chunk.done) {
-          // token 用量随收尾下发（此前丢弃，纯 chat 路由的用量从未到达前端）
-          if (chunk.usage) yield { type: "usage", usage: chunk.usage };
+      if (prepared.route === "chat") {
+        const systemPrompt = "你是一个友好的校园助手，名字叫\"武理小精灵\"，回答要简洁亲切。";
+        const stream = this.aiService.getCompletionStream(message, [
+          { role: "system", content: systemPrompt },
+          ...prepared.history,
+        ], { signal: context.signal });
+        for await (const chunk of stream) {
+          if (chunk.done) {
+            // token 用量随收尾下发（此前丢弃，纯 chat 路由的用量从未到达前端）
+            if (chunk.usage) yield { type: "usage", usage: chunk.usage };
+            yield { type: "content", content: "", done: true };
+          } else if (chunk.content) {
+            fullReply += chunk.content;
+            yield { type: "content", content: chunk.content, done: false };
+          }
+        }
+        finalReply = fullReply;
+        return;
+      }
+
+      // 对话内工具调度只活在这次 SSE，不写 agent_runs。持久任务由 worker 执行。
+      if (prepared.route === "agent" && this.agentService.enabled) {
+        let agentFailed = false;
+        // agent 自己已经检索过知识库时，失败后再跑一遍完整 RAG 就是重复的
+        // 一次检索（成本翻倍且来源会重复）。记录是否已检索，决定要不要降级。
+        let agentAlreadyRetrieved = false;
+        for await (const event of this.agentService.chatStream(message, prepared.history, context)) {
+          if (event.type === "error") {
+            agentFailed = true;
+            logEvent("warn", "conversation_agent_stream_fallback", { error: event.error?.message });
+            break;
+          }
+          if (event.type === "tool_call" && event.tool_call?.name === "search_knowledge_base") {
+            agentAlreadyRetrieved = true;
+          }
+          if (event.type === "sources" && (event.sources || []).length > 0) {
+            agentAlreadyRetrieved = true;
+          }
+          draft = applyEvent(draft, event);
+          yield event.type === "trace" ? { ...event, channel: "agent" } : event;
+        }
+        if (!agentFailed) {
+          // 决策草稿（decision 标记）被 tool_call 取代时不计入记忆存储的最终回答；
+          // 状态机复用 utils/decision-draft，与控制器/agent 非流式路径同源
+          finalReply = finalize(draft).reply;
+          return;
+        }
+        fullReply = "";
+        prepared.routing = this._agentFallbackRouting(prepared.routing);
+        yield { type: "intent", intent: this._intentResult(prepared.routing) };
+        if (agentAlreadyRetrieved) {
+          // 已经检索过仍失败：再跑一遍 RAG 只会重复，直接以已输出内容收尾
+          logEvent("warn", "conversation_agent_fallback_skipped", {
+            reason: "agent 已检索过知识库，跳过重复的 RAG 降级",
+          });
           yield { type: "content", content: "", done: true };
-        } else if (chunk.content) {
-          fullReply += chunk.content;
-          yield { type: "content", content: chunk.content, done: false };
+          finalReply = finalize(draft).reply;
+          return;
         }
       }
-      this._saveMemory(context.userId, message, fullReply);
-      return;
-    }
 
-    // 对话内工具调度只活在这次 SSE，不写 agent_runs。持久任务由 worker 执行。
-    if (prepared.route === "agent" && this.agentService.enabled) {
-      let agentFailed = false;
-      // 决策草稿（decision 标记）被 tool_call 取代时不计入记忆存储的最终回答；
-      // 状态机复用 utils/decision-draft，与控制器/agent 非流式路径同源
-      let draft = emptyDraft();
-      // agent 自己已经检索过知识库时，失败后再跑一遍完整 RAG 就是重复的
-      // 一次检索（成本翻倍且来源会重复）。记录是否已检索，决定要不要降级。
-      let agentAlreadyRetrieved = false;
-      for await (const event of this.agentService.chatStream(message, prepared.history, context)) {
-        if (event.type === "error") {
-          agentFailed = true;
-          logEvent("warn", "conversation_agent_stream_fallback", { error: event.error?.message });
-          break;
-        }
-        if (event.type === "tool_call" && event.tool_call?.name === "search_knowledge_base") {
-          agentAlreadyRetrieved = true;
-        }
-        if (event.type === "sources" && (event.sources || []).length > 0) {
-          agentAlreadyRetrieved = true;
-        }
-        draft = applyEvent(draft, event);
-        yield event.type === "trace" ? { ...event, channel: "agent" } : event;
+      for await (const event of this.ragService.chatStream(message, prepared.history, context)) {
+        if (event.type === "content" && !event.done) fullReply += event.content || "";
+        yield event.type === "trace" ? { ...event, channel: event.channel || "rag" } : event;
       }
-      if (!agentFailed) {
-        this._saveMemory(context.userId, message, finalize(draft).reply);
-        return;
-      }
-      fullReply = "";
-      prepared.routing = this._agentFallbackRouting(prepared.routing);
-      yield { type: "intent", intent: this._intentResult(prepared.routing) };
-      if (agentAlreadyRetrieved) {
-        // 已经检索过仍失败：再跑一遍 RAG 只会重复，直接以已输出内容收尾
-        logEvent("warn", "conversation_agent_fallback_skipped", {
-          reason: "agent 已检索过知识库，跳过重复的 RAG 降级",
-        });
-        yield { type: "content", content: "", done: true };
-        this._saveMemory(context.userId, message, finalize(draft).reply);
-        return;
-      }
+      finalReply = fullReply;
+    } catch (err) {
+      failed = true;
+      throw err;
+    } finally {
+      // 生命周期收敛：客户端中断（AbortError / 生成器提前 return）或异常时，
+      // 已产出的半截回答同样落记忆并留收尾日志，不再因分支提前 return 而丢失。
+      const reply = finalReply || fullReply || (draft ? finalize(draft).reply : "");
+      this._finalizeTurn({
+        userId: context.userId,
+        message,
+        reply,
+        route: prepared.routing?.route || prepared.route,
+        startedAt,
+        failed,
+        aborted: !!context.signal?.aborted,
+      });
     }
-
-    for await (const event of this.ragService.chatStream(message, prepared.history, context)) {
-      if (event.type === "content" && !event.done) fullReply += event.content || "";
-      yield event.type === "trace" ? { ...event, channel: event.channel || "rag" } : event;
-    }
-    this._saveMemory(context.userId, message, fullReply);
   }
 }
 

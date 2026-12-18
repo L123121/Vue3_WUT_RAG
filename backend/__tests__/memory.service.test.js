@@ -153,6 +153,34 @@ describe("MemoryService", () => {
     });
   });
 
+  describe("按需记忆检索（search_memory 工具）", () => {
+    it("无 userId 返回空结果", async () => {
+      const ms = new MemoryService();
+      expect(await ms.searchMemories(null, "偏好")).toEqual({ items: [], text: "" });
+    });
+
+    it("按用户隔离，支持类型过滤与条数上限", async () => {
+      const ms = new MemoryService();
+      await ms.addLongTerm("u_q1", { type: "preference", content: "喜欢简洁回答" });
+      await ms.addLongTerm("u_q1", { type: "fact", content: "软件工程专业" });
+      await ms.addLongTerm("u_q1", { type: "fact", content: "大二学生" });
+      await ms.addLongTerm("u_q2", { type: "fact", content: "别人的记忆" });
+
+      const all = await ms.searchMemories("u_q1");
+      expect(all.items).toHaveLength(3);
+      expect(all.items.every((m) => m.content !== "别人的记忆")).toBe(true);
+      expect(all.text).toContain("[偏好] 喜欢简洁回答");
+
+      const facts = await ms.searchMemories("u_q1", "", { type: "fact", limit: 1 });
+      expect(facts.items).toHaveLength(1);
+      expect(facts.items[0].type).toBe("fact");
+
+      const none = await ms.searchMemories("u_nobody");
+      expect(none.items).toEqual([]);
+      expect(none.text).toBe("");
+    });
+  });
+
   describe("用户画像", () => {
     it("更新并获取", async () => {
       const ms = new MemoryService();

@@ -147,6 +147,27 @@ class MemoryService {
       : context;
   }
 
+  /**
+   * 按需检索当前用户的长期记忆（Agent 工具 search_memory 使用）。
+   * 与 buildMemoryContext 的「每轮自动注入」不同，这条路只由模型主动触发，
+   * userId 必须来自服务端上下文（禁止模型参数传入）。
+   */
+  async searchMemories(userId, query = '', options = {}) {
+    if (!userId) return { items: [], text: '' };
+    const max = Math.min(Math.max(Number(options.limit) || 5, 1), 10);
+    const type = options.type && MEMORY_TYPES[options.type] ? options.type : null;
+    const trimmedQuery = String(query || '').trim();
+    const candidates = await this.getLongTerm(userId, trimmedQuery);
+    const items = (Array.isArray(candidates) ? candidates : [])
+      .filter((m) => m && (!type || m.type === type))
+      .filter((m) => (!trimmedQuery ? true : (m._score ?? 0) > 0.15))
+      .slice(0, max);
+    const text = items
+      .map((m) => `- [${MEMORY_TYPES[m.type] || m.type || '记忆'}] ${m.content}`)
+      .join('\n');
+    return { items, text };
+  }
+
   // ==================== 自动记忆提取 ====================
 
   async extractAndSave(userId, userMessage, aiReply) {

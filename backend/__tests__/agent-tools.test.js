@@ -230,11 +230,30 @@ describe('ToolRegistry（移植自存档版）', () => {
 });
 
 describe('agent-tools（内置工具）', () => {
-  it('注册了 search_knowledge_base 与 read_tool_artifact，计算器已移除', () => {
+  it('注册了 search_knowledge_base、read_tool_artifact 与 search_memory，计算器已移除', () => {
     const names = agentTools.getToolNames();
     expect(names).toContain('search_knowledge_base');
     expect(names).toContain('read_tool_artifact');
+    expect(names).toContain('search_memory');
     expect(names).not.toContain('calculate');
+  });
+
+  it('search_memory 身份只取服务端上下文：模型传入 userId 被拒，未登录不查库', async () => {
+    const schema = agentTools.getToolSchemas().find((s) => s.function.name === 'search_memory');
+    expect(schema.function.parameters.properties).not.toHaveProperty('userId');
+    expect(schema.function.parameters.additionalProperties).toBe(false);
+
+    const spoofed = await agentTools.executeToolDetailed(
+      'search_memory',
+      { query: '偏好', userId: 'victim' },
+      { userId: 'u-me' }
+    );
+    expect(spoofed.ok).toBe(false);
+    expect(spoofed.content).toContain('不支持的参数');
+
+    const anonymous = await agentTools.executeToolDetailed('search_memory', { query: '偏好' }, {});
+    expect(anonymous.ok).toBe(false);
+    expect(anonymous.content).toContain('没有登录用户身份');
   });
 
   it('search_knowledge_base 工具契约：返回字符串且不抛错（走真实 rag 链路，CJS mock 不生效）', async () => {
@@ -730,6 +749,21 @@ describe('AgentService 会话记忆（L3）', () => {
     expect(system).toContain('search_knowledge_base');
     expect(system).not.toContain('"parameters"');
     expect(system).not.toContain('{tool_list}');
+  });
+
+  it('buildDecisionMessages：稳定前缀与动态会话记忆用缓存边界分层', () => {
+    const { CACHE_BOUNDARY } = require('../src/services/llm/prompt-layers.service');
+    const h1 = [{ role: 'user', content: '高数极限怎么求' }, { role: 'assistant', content: '用洛必达法则' }];
+    const h2 = [{ role: 'user', content: '另一个话题' }, { role: 'assistant', content: '另一个结论' }];
+    const s1 = agentMod.buildDecisionMessages('那道题再讲讲', h1).find(m => m.role === 'system').content;
+    const s2 = agentMod.buildDecisionMessages('换个问题', h2).find(m => m.role === 'system').content;
+    expect(s1).toContain(CACHE_BOUNDARY);
+    const prefix1 = s1.slice(0, s1.indexOf(CACHE_BOUNDARY));
+    const prefix2 = s2.slice(0, s2.indexOf(CACHE_BOUNDARY));
+    // 稳定前缀（守则 + 工具清单）跨轮完全一致，动态记忆只出现在边界之后
+    expect(prefix1).toBe(prefix2);
+    expect(prefix1).not.toContain('洛必达');
+    expect(s1.slice(s1.indexOf(CACHE_BOUNDARY) + CACHE_BOUNDARY.length)).toContain('洛必达');
   });
 });
 

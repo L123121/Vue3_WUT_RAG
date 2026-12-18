@@ -483,6 +483,15 @@ chat.store（聚合层）→ 页面统一接口
 - 修复：改 `Buffer.byteLength(body,'utf8')` + 3 条回归断言；配套 `OCR_BASE_URL`/`OCR_API_KEY`/`JUDGE_BASE_URL`（留空回退 `ai.*`）解耦 Provider，`/api/health` 的 provider 改由 baseUrl 推导
 - 实测：中文课程表截图经 `qwen3.8-flash` 2.4s 还原完整 GFM 表格；测试 `ocr.service.test.js` 4 → 6，后端全量 **706** 通过、`lint:check` 清零
 
+**31. NanZi 平台亮点移植：Prompt 分层 / Finalize 收敛 / 按需记忆工具（2026-12-18）**
+
+- 背景：调研开源项目 `RandyChen1985/nanzi-ai-agent-platform`，挑四个低成本高收益的设计移植到本项目链路
+- ① 提示词缓存分层（`llm/prompt-layers.service.js`）：`assemblePromptLayers({ stable, dynamic })` 用 `CACHE_BOUNDARY` 分隔稳定前缀（守则/工具清单/RAG 指令）与动态后缀（会话记忆/参考资料/用户问题）；接入 Agent `buildDecisionMessages`（守则+工具清单稳定、会话摘要动态，均位于边界之后）与 `rag-prompt` 两个 prompt（指令稳定、资料+问题动态），稳定前缀跨轮逐字节一致，便于模型侧前缀缓存
+- ② Finalize 收敛保证（`conversation-orchestrator`）：`chatStream` 改 `try/catch/finally`，统一在 `_finalizeTurn` 落记忆并记 `conversation_turn_finalized` 日志（route/durationMs/replyChars/failed/aborted）；客户端断开（AbortError / 生成器提前 return）或流中途异常时，已输出的半截回答同样落记忆，删除各分支 return 前手写的 `_saveMemory`
+- ③ 按需拉取记忆：新增内置工具 `search_memory`（长期记忆四类：偏好/错误反馈/事实/外部参考，支持 query/type/limit）；Agent 路由不再自动注入历史记忆（原先 system 记忆在 `buildDecisionMessages` 中本就被丢弃），由模型在用户问“我的偏好/上次说过”时主动调工具；`MemoryService.searchMemories` 复用长期记忆混合检索
+- ④ 身份不信任模型入参：`search_memory` schema 不含 `userId` 且 `additionalProperties:false`（模型传 userId 直接参数校验拒绝），handler 只读服务端 `context.userId`，未登录不查库；`tool-policy` 的 `LEGACY_TOOLS` 补 `search_memory` 条目
+- 测试：新增 `prompt-layers.test.js`(5)、orchestrator +3（Agent 不注入记忆 / 流异常仍落记忆 / 提前断开仍落记忆）、memory +2、agent-tools +2；受影响 12 个后端测试文件 161 用例通过、`lint:check` 清零
+
 
 ### ❌ 尝试但退回
 

@@ -6,6 +6,7 @@
  * 内置工具：
  *   - search_knowledge_base：知识库 RAG 检索（复用 rag.service）
  *   - read_tool_artifact：读取当前 Agent 运行产生的受控大型工具结果工件
+ *   - search_memory：按需检索当前登录用户的长期记忆（用户身份只取服务端上下文）
  * 个人教务工具未注册。正式接口与授权接入前，不要把禁用占位放进模型可见的工具表。
  */
 
@@ -15,6 +16,15 @@ const { RagService } = require('../rag/rag.service');
 const { aiService } = require('../llm/ai.service');
 
 const ragService = new RagService(aiService);
+
+let memoryServiceInstance = null;
+function getMemoryService() {
+  if (!memoryServiceInstance) {
+    const { MemoryService } = require('../memory/memory.service');
+    memoryServiceInstance = new MemoryService();
+  }
+  return memoryServiceInstance;
+}
 
 // 工具执行超时分级：知识库检索走完整 RAG 链路，给 15s；本地工件读取 3s
 const TIMEOUT_SCHOOL = 15000;
@@ -130,6 +140,66 @@ const builtinTools = [
           hasMore: result.hasMore,
         } : null,
       };
+    },
+  },
+
+  {
+    name: 'search_memory',
+    description: '检索当前登录用户的长期记忆（偏好、错误反馈、事实、外部参考）。当用户询问“我的偏好”“上次说过什么”“我之前提到过…”或需要个性化回答但上下文缺少相关信息时使用；只能查询当前用户自己的记忆。',
+    category: '记忆',
+    source: TOOL_SOURCES.BUILTIN,
+    timeoutMs: TIMEOUT_LOCAL,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '检索关键词或问题；留空返回最近的记忆',
+          maxLength: 200,
+        },
+        type: {
+          type: 'string',
+          enum: ['preference', 'feedback', 'fact', 'reference'],
+          description: '按记忆类型过滤（可选）',
+        },
+        limit: {
+          type: 'integer',
+          description: '返回条数，1-10，默认 5',
+        },
+      },
+      additionalProperties: false,
+    },
+    parallelSafe: true,
+    sideEffect: false,
+    handler: async (args = {}, context = {}) => {
+      // 安全边界：用户身份只信任服务端注入的 context.userId，
+      // 模型参数里的任何 userId 都不读取（schema 也已用 additionalProperties:false 拒绝）。
+      const userId = context.userId;
+      if (!userId) {
+        return { ok: false, content: '当前会话没有登录用户身份，无法读取个人记忆。', uiSummary: '个人记忆检索：未登录', data: null };
+      }
+      try {
+        const result = await getMemoryService().searchMemories(userId, args.query || '', {
+          type: args.type,
+          limit: args.limit,
+        });
+        if (!result.items.length) {
+          return {
+            ok: true,
+            content: '检索结果：没有找到与该问题相关的个人长期记忆。',
+            uiSummary: '个人记忆检索完成，未命中',
+            data: { count: 0 },
+          };
+        }
+        return {
+          ok: true,
+          content: `检索结果：\n${result.text}`,
+          uiSummary: `个人记忆检索完成，命中 ${result.items.length} 条`,
+          data: { count: result.items.length },
+        };
+      } catch (err) {
+        return { ok: false, content: `个人记忆检索失败：${err.message}`, uiSummary: '个人记忆检索失败', data: null };
+      }
     },
   },
 

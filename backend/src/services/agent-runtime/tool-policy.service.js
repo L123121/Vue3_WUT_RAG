@@ -7,6 +7,7 @@ const { runtimeError } = require('./runtime-values');
 const LEGACY_TOOLS = [
   { name: 'search_knowledge_base', label: '聊天知识检索', execution: 'legacy_read', sideEffect: false, requiresApproval: false },
   { name: 'read_tool_artifact', label: '聊天受控工件读取', execution: 'legacy_read', sideEffect: false, requiresApproval: false },
+  { name: 'search_memory', label: '聊天个人记忆检索', execution: 'legacy_read', sideEffect: false, requiresApproval: false },
 ];
 const EFFECTS = new Set(['allow', 'approval', 'deny']);
 

@@ -15,6 +15,7 @@ const {
 const { mergeSources } = require("../../utils/merge-sources");
 const { checkGrounding } = require("../rag/grounding.service");
 const faithfulnessGate = require("../rag/faithfulness-gate.service");
+const { assemblePromptLayers } = require("../llm/prompt-layers.service");
 
 /**
  * 生成失败时的收尾策略（单一实现）：
@@ -166,7 +167,8 @@ const SYSTEM_PROMPT = `你是"武理小精灵"，武汉理工大学校园助手�
 2. 如果不需要任何工具，直接回答即可
 3. 需要调用工具时直接发起调用，不要先输出解释性文字（解释会被丢弃，只浪费 token）
 4. 调用工具后，必须基于工具结果给出最终回答；如果工具结果不足以回答，请如实说明
-5. 回答用简洁的中文`;
+5. 用户询问"我的偏好/上次说过什么/我之前提到过…"等个人信息时 → 调用 search_memory（只能查当前登录用户自己的记忆），不要猜测
+6. 回答用简洁的中文`;
 
 /**
  * Agent 决策失败专用错误：控制器据 agentShouldFallback 标记降级回 RAG 链路
@@ -276,17 +278,20 @@ function buildMemorySummary(history = []) {
 }
 
 /**
- * 组装首次调用的 messages：system（含会话记忆）+ history + 当前问题
+ * 组装首次调用的 messages：system（稳定前缀 + 动态会话记忆）+ history + 当前问题
  */
 function buildDecisionMessages(message, history = []) {
   // 只注入工具名+简述（schema 由 API tools 参数携带，避免每次决策重复烧几百 token）
   const toolLines = getToolSchemas().map((s) => `- ${s.function.name}：${s.function.description}`);
-  let system = SYSTEM_PROMPT.replace("{tool_list}", toolLines.length ? toolLines.join("\n") : "（无可用工具）");
+  const baseSystem = SYSTEM_PROMPT.replace("{tool_list}", toolLines.length ? toolLines.join("\n") : "（无可用工具）");
+  // 提示词分层：守则+工具清单是稳定前缀，会话记忆是每轮变化的动态后缀
   // L3 会话记忆：跨轮指代（"那道题"）依赖它
+  const dynamicParts = [];
   const memory = buildMemorySummary(history);
   if (memory) {
-    system += `\n\n以下是此前对话的摘要（用于理解指代，不是新问题）：\n${memory}`;
+    dynamicParts.push(`以下是此前对话的摘要（用于理解指代，不是新问题）：\n${memory}`);
   }
+  const system = assemblePromptLayers({ stable: [baseSystem], dynamic: dynamicParts }).text;
 
   const hist = Array.isArray(history) ? history : [];
   const messages = [{ role: "system", content: system }];
