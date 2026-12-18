@@ -96,6 +96,7 @@ export function createStreamInvocation({
         clearRunDecisionDraft(runId);
         finishRun(runId, 'failed');
         try { abortController.abort(); } catch { /* 已清理 */ }
+        try { convStore.scheduleSaveCache(true); } catch { /* ignore */ }
         reject(new Error('响应超时，请检查网络连接后重试'));
       }, STREAM_STALL_TIMEOUT + STREAM_STALL_GRACE_MS);
     };
@@ -199,6 +200,7 @@ export function createStreamInvocation({
       onAbort: () => {
         cancelPendingRaf(false, runId);
         clearRunDecisionDraft(runId);
+        try { convStore.scheduleSaveCache(true); } catch { /* ignore */ }
         markResolved();
         resolve();
       },

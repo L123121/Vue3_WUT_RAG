@@ -33,14 +33,22 @@ function answerEvidence(reply, card, pipeline, gate) {
 /**
  * 按问题类型组装 prompt：流程类问题走结构化 JSON 步骤卡片 prompt
  *
- * @returns {{ prompt: string, isProcess: boolean }}
+ * 优先走结构化 messages（system 指令 + user 参考资料/问题），避免整段拼成
+ * 单条消息后被上下文边界按单条上限截断——用户问题在拼接串末尾，截断会切掉问题。
+ * 兼容仅提供字符串 prompt 方法的测试 mock / 旧调用方。
+ *
+ * @returns {{ prompt: string, systemPrompt: string, isProcess: boolean }}
  */
 function buildPrompt(svc, message, context) {
   const isProcess = svc.isProcessQuestion(message);
+  if (typeof svc.buildPromptMessages === 'function') {
+    const parts = svc.buildPromptMessages(message, context, isProcess);
+    return { prompt: parts.user, systemPrompt: parts.system || '', isProcess };
+  }
   const prompt = isProcess
     ? svc.buildProcessPrompt(message, context)
     : svc.buildParentChildPrompt(message, context);
-  return { prompt, isProcess };
+  return { prompt, systemPrompt: '', isProcess };
 }
 
 /**
@@ -59,8 +67,13 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
   if (pipeline.context) {
     const aiStart = Date.now();
     try {
-      const { prompt, isProcess } = buildPrompt(svc, message, pipeline.context);
-      const llmResult = await svc.aiService.getCompletion(prompt, history, options);
+      const { prompt, systemPrompt, isProcess } = buildPrompt(svc, message, pipeline.context);
+      const llmOpts = {
+        ...options,
+        ...(systemPrompt ? { systemPrompt } : {}),
+        ...(tracer?.traceId ? { traceId: tracer.traceId } : {}),
+      };
+      const llmResult = await svc.aiService.getCompletion(prompt, history, llmOpts);
       if (llmResult.isMock) throw Object.assign(new Error(llmResult.content), { code: 'AI_DEMO_MODE', status: 503, retryable: false });
       aiLatency = Date.now() - aiStart;
       svc._recordTraceStage(tracer, 'llm', aiStart, true, {
@@ -115,12 +128,17 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
 async function* streamAnswer(svc, { message, history, options, pipeline, tracer, totalStart, pipelineMeta }) {
   // 流式生成
   const aiStart = Date.now();
-  const { prompt: enhancedPrompt, isProcess } = buildPrompt(svc, message, pipeline.context);
+  const { prompt: enhancedPrompt, systemPrompt, isProcess } = buildPrompt(svc, message, pipeline.context);
   let outputChars = 0;
   let fullReply = '';
 
   try {
-    for await (const chunk of svc.aiService.getCompletionStream(enhancedPrompt, history, { signal: options.signal })) {
+    const streamOpts = {
+      signal: options.signal,
+      ...(systemPrompt ? { systemPrompt } : {}),
+      ...(tracer?.traceId ? { traceId: tracer.traceId } : {}),
+    };
+    for await (const chunk of svc.aiService.getCompletionStream(enhancedPrompt, history, streamOpts)) {
       if (chunk.isMock) throw Object.assign(new Error(chunk.content || '【演示模式】当前未生成真实回答。'), { code: 'AI_DEMO_MODE', status: 503, retryable: false });
       if (chunk.done) {
         metrics.recordLatency('ai', Date.now() - aiStart);

@@ -318,11 +318,16 @@ RAG 与 Agent 评测脚本位于 `scripts/rag-eval/`，主要数据集位于 `sc
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant REST 地址 |
-| `QDRANT_COLLECTION` | `wuli_elf_chunks` | Collection 名称 |
-| `EMBEDDING_MODEL` | `Xenova/bge-small-zh-v1.5` | Embedding 模型标识 |
+| `QDRANT_COLLECTION` | `wuli_elf_chunks` | Collection 名称；切换 Embedding 维度时必须换新集合并重建索引 |
+| `EMBEDDING_PROVIDER` | `local` | `local` 使用本地 ONNX；`remote` 调用 OpenAI-compatible `/embeddings` |
+| `EMBEDDING_MODEL` | `Xenova/bge-small-zh-v1.5` | Embedding 模型标识；远程 BGE-M3 填 `bge-m3` |
+| `EMBEDDING_BASE_URL` | 空 | 远程 API 根地址，例如 `https://tokenrhythm.studio/v1` |
+| `EMBEDDING_API_KEY` | 空 | 远程 API Key，也可由 `TOKENRHYTHM_API_KEY` 提供 |
+| `EMBEDDING_DIMENSIONS` | `512` | 稠密向量维度；`bge-m3` 必须设为 `1024` 并换用新 collection |
+| `EMBEDDING_TIMEOUT_MS` | `30000` | 远程 Embedding 请求超时 |
 | `EMBEDDING_CACHE_DIR` | `.model-cache` | 本地模型缓存目录 |
 | `EMBEDDING_LOCAL_FILES_ONLY` | `true` | 是否禁止运行时下载模型 |
-| `EMBEDDING_BATCH_SIZE` | `16` | 单次 ONNX 前向的批大小；索引时按此分组批量推理 |
+| `EMBEDDING_BATCH_SIZE` | `16` | 本地 ONNX 前向或远程 API 请求的批大小 |
 | `EMBEDDING_QUERY_INSTRUCTION` | `true` | 查询侧加 BGE 指令前缀（s2p 非对称检索）；置 `false` 可与文档侧同路径做 A/B |
 | `EMBEDDING_SPARSE_IDF` | `true` | 稀疏通道用 BM25（idf + 长度归一化）。切换后文档侧权重变化，需全量重索引 |
 | `RAG_HYBRID_SEARCH` | `true` | 启用 dense + sparse 混合检索 |
@@ -458,9 +463,10 @@ GitHub Actions 工作流包含：
 cp deploy/.env.production.example deploy/.env.production
 # 编辑 deploy/.env.production，至少设置 AI_API_KEY、JWT_SECRET、CORS_ORIGIN、ADMIN_PASSWORD
 
-docker compose -p wuli-elf config --quiet
-docker compose -p wuli-elf up -d qdrant mysql backend
-docker compose -p wuli-elf ps
+# Compose 插值（${MYSQL_PASSWORD} 等）不会读取 service 的 env_file，需显式 --env-file
+docker compose --env-file deploy/.env.production -p wuli-elf config --quiet
+docker compose --env-file deploy/.env.production -p wuli-elf up -d qdrant mysql backend
+docker compose --env-file deploy/.env.production -p wuli-elf ps
 curl http://127.0.0.1:3000/api/live
 curl http://127.0.0.1:3000/api/ready
 curl http://127.0.0.1:3000/api/health

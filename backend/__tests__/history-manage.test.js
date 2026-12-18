@@ -109,6 +109,33 @@ describe('AiService._buildMessages（C 方案 token 预算）', () => {
     expect(ai._buildMessages('q', null)).toEqual([{ role: 'user', content: 'q' }]);
   });
 
+  it('当前 user 消息（RAG 参考资料 + 问题）超过 4000 字符仍保留末尾问题', () => {
+    const context = '资料内容'.repeat(1500); // 6000 字符
+    const prompt = `参考资料：\n${context}\n\n用户问题：推免保研需要准备哪些材料？`;
+    const bounded = ai._boundMessages(ai._buildMessages(prompt, []));
+    const user = bounded[bounded.length - 1];
+    expect(user.role).toBe('user');
+    expect(user.content.length).toBeGreaterThan(6000);
+    expect(user.content).toContain('用户问题：推免保研需要准备哪些材料？');
+  });
+
+  it('opts.systemPrompt 单独成 system 消息，不挤占 user 消息', () => {
+    const bounded = ai._boundMessages(ai._buildMessages('当前问题', [], { systemPrompt: 'RAG 系统指令' }));
+    expect(bounded[0]).toEqual({ role: 'system', content: 'RAG 系统指令' });
+    expect(bounded[bounded.length - 1]).toEqual({ role: 'user', content: '当前问题' });
+  });
+
+  it('长历史下 system 记忆/滚动摘要不被 12 条窗口挤掉', () => {
+    const history = [
+      { role: 'system', content: '（此前对话摘要）用户已说明专业' },
+      ...Array.from({ length: 15 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `消息${i}` })),
+    ];
+    const result = ai._buildMessages('当前问题', history);
+    expect(result[0]).toEqual({ role: 'system', content: '（此前对话摘要）用户已说明专业' });
+    expect(result.some((m) => m.content === '消息14')).toBe(true);
+    expect(result.some((m) => m.content === '消息0')).toBe(false);
+  });
+
   it('显式 opts.messages 也会限制上下文并保留工具调用组', () => {
     const messages = [
       { role: 'system', content: 'system'.repeat(1000) },

@@ -151,12 +151,17 @@ const getKnownFragmentValues = (message) => ({
 
 const createKnownFragment = (type, value, existing) => {
   const previous = existing || {};
+  // 正文 fragment 流式期间每帧都在变化：revision 只需反映长度变化（O(1)），
+  // 不能对整段文本反复 JSON.stringify + 哈希（长回答下累计 O(n²)）
+  const revision = type === MESSAGE_FRAGMENT_TYPES.TEXT && typeof value === 'string'
+    ? `${type}:len:${value.length}`
+    : `${type}:${fingerprint(value)}`;
   return {
     ...previous,
     id: normalizeFragmentId(previous.id, `fragment:${type}`),
     type,
     ref: type,
-    revision: `${type}:${fingerprint(value)}`,
+    revision,
   };
 };
 

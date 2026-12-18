@@ -74,6 +74,29 @@ describe('useKnowledgeBase', () => {
     wrapper.unmount();
   });
 
+  it('快速连续预览两个文档时，迟到的旧响应不覆盖新预览', async () => {
+    const { result, wrapper } = mountComposable();
+    await flushPromises();
+    let resolveOld;
+    let resolveNew;
+    mocks.getDocumentContent
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNew = resolve; }));
+
+    const first = result.openPreview({ id: 'doc-old', title: '旧文档' });
+    const second = result.openPreview({ id: 'doc-new', title: '新文档' });
+
+    resolveNew({ success: true, data: { content: '新文档内容' } });
+    await second;
+    expect(result.previewContent.value).toBe('新文档内容');
+
+    resolveOld({ success: true, data: { content: '旧文档内容' } });
+    await first;
+    expect(result.previewContent.value).toBe('新文档内容');
+    expect(result.previewDoc.value.id).toBe('doc-new');
+    wrapper.unmount();
+  });
+
   it('高亮搜索词前先转义 HTML', async () => {
     const { result, wrapper } = mountComposable();
     await flushPromises();

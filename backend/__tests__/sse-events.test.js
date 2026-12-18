@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const {
   createStreamContext,
@@ -20,6 +20,20 @@ function createResponse() {
 function parseEvents(response) {
   return response.lines.map((line) => JSON.parse(line.slice('data: '.length)));
 }
+
+describe('recordRunAborted', () => {
+  it('客户端中断按 aborted 记一次运行指标，重复调用幂等', () => {
+    const { recordRunAborted } = require('../src/utils/sse-events');
+    const { operationalMetrics } = require('../src/services/observability/operational-metrics.service');
+    const spy = vi.spyOn(operationalMetrics, 'recordRun').mockImplementation(() => {});
+    const context = createStreamContext({ traceId: 'trace_abort' });
+    recordRunAborted(context);
+    recordRunAborted(context);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ status: 'aborted', traceId: 'trace_abort' }));
+    spy.mockRestore();
+  });
+});
 
 describe('RunEvent v1 SSE 映射', () => {
   it('以统一信封输出运行生命周期和内部流事件', () => {

@@ -39,6 +39,7 @@ export const uploadFile = async (file, category = 'general', title = '') => {
   const response = await fetch(`${API_URL}/documents/upload`, {
     method: 'POST',
     headers: {},
+    credentials: 'include',
     body: formData
   });
   return response.json();

@@ -157,6 +157,34 @@ describe('ConversationOrchestrator', () => {
     expect(ragHistories[0][0].content).toContain('喜欢简洁');
   });
 
+  it('流式 RAG 只在 history 中注入一次记忆，不重复包裹', async () => {
+    const ragHistories = [];
+    const ragService = {
+      async *chatStream(_message, history) {
+        ragHistories.push(history);
+        yield { type: 'content', content: 'RAG 回答', done: false };
+        yield { type: 'content', content: '', done: true };
+      },
+    };
+    const memoryService = {
+      buildMemoryContext: vi.fn(async () => '[用户信息]\n- major: 软件工程'),
+      saveChatMemory: vi.fn(),
+    };
+    const orchestrator = new ConversationOrchestrator({
+      aiService: {},
+      ragService,
+      agentService: { enabled: false },
+      memoryService,
+      intentRouter: { route: vi.fn(async () => ({ intent: 'knowledge_query', route: 'rag', confidence: 0.9, reason: 'test' })) },
+      intentRoutingEnabled: true,
+    });
+
+    for await (const _event of orchestrator.chatStream('学校食堂在哪', [], { userId: 'u1' })) { /* drain */ }
+    const memorySystems = ragHistories[0]
+      .filter((item) => item.role === 'system' && item.content.includes('经用户授权保存的历史信息'));
+    expect(memorySystems).toHaveLength(1);
+  });
+
   it('流式链路异常中断：已输出的半截回答仍落记忆（Finalize 收敛保证）', async () => {
     const ragService = {
       async *chatStream() {

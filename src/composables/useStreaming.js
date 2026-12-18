@@ -75,8 +75,8 @@ function updateMessage(convStore, conversationId, msgId, updater) {
   conv.messages = newMessages;
   // 同步消息索引：updater 可能返回新对象（spread），需更新 map 引用
   convStore.registerMessage(conversationId, updatedMsg);
-  // 防抖增量持久化（非每帧全量同步写）
-  convStore.scheduleSaveCache();
+  // 不在每帧 flush 里持久化：localStorage 全量序列化会阻塞流式输出。
+  // 收尾（done/error/abort）走 immediate 持久化，长流由 30s 自动保存与 beforeunload 兜底。
   return msgIdx;
 }
 
@@ -199,6 +199,10 @@ export function useStreaming() {
     visibilityHandler = () => {
       if (document.visibilityState === 'hidden' && activeRunId.value) {
         cancelPendingRaf(true, activeRunId.value);
+        // 后台 Tab 可能被系统回收：切走时落一次盘，正常流式帧不写 localStorage
+        try {
+          useConversationStore().scheduleSaveCache(true, activeStreamingConversationId.value);
+        } catch { /* store 未就绪由 beforeunload 兜底 */ }
       }
     };
     document.addEventListener('visibilitychange', visibilityHandler);

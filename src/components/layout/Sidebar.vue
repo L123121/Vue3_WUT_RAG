@@ -73,8 +73,10 @@ watch(showProfilePanel, (val) => {
 
     <!-- 导航标签 -->
     <div class="px-3 mb-2">
-      <div class="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-gray-800">
+      <div role="navigation" aria-label="主导航" class="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-gray-800">
         <button
+          type="button"
+          :aria-current="currentPath === '/chat' ? 'page' : undefined"
           @click="router.push('/chat')"
           :class="[
             'flex-1 h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors',
@@ -87,6 +89,8 @@ watch(showProfilePanel, (val) => {
           <span>对话</span>
         </button>
         <button
+          type="button"
+          :aria-current="currentPath === '/knowledge' ? 'page' : undefined"
           @click="router.push('/knowledge')"
           @mouseenter="prefetchRoute('/knowledge')"
           :class="[
@@ -100,6 +104,8 @@ watch(showProfilePanel, (val) => {
           <span>知识库</span>
         </button>
         <button
+          type="button"
+          :aria-current="currentPath === '/wiki' || currentPath.startsWith('/wiki/') ? 'page' : undefined"
           @click="router.push('/wiki')"
           @mouseenter="prefetchRoute('/wiki')"
           :class="[
@@ -114,6 +120,8 @@ watch(showProfilePanel, (val) => {
         </button>
         <button
           v-if="showDevEval"
+          type="button"
+          :aria-current="currentPath === '/eval' ? 'page' : undefined"
           @click="router.push('/eval')"
           @mouseenter="prefetchRoute('/eval')"
           :class="[
@@ -131,6 +139,8 @@ watch(showProfilePanel, (val) => {
 
     <div v-if="authStore.isAdmin" class="px-3 mb-2">
       <button
+        type="button"
+        :aria-current="currentPath === '/dashboard' ? 'page' : undefined"
         @click="router.push('/dashboard')"
         @mouseenter="prefetchRoute('/dashboard')"
         :class="[
@@ -149,6 +159,8 @@ watch(showProfilePanel, (val) => {
 
     <div v-if="authStore.isAdmin" class="px-3 mb-3">
       <button
+        type="button"
+        :aria-current="currentPath === '/feedback' ? 'page' : undefined"
         @click="router.push('/feedback')"
         @mouseenter="prefetchRoute('/feedback')"
         :class="[
@@ -173,7 +185,7 @@ watch(showProfilePanel, (val) => {
     <!-- 底部用户信息 + 退出 -->
     <div class="shrink-0 px-3 py-3 border-t border-slate-200 dark:border-gray-800 relative">
       <div class="flex items-center gap-3">
-        <button data-profile-trigger @click="showProfilePanel = !showProfilePanel" class="flex items-center gap-3 flex-1 min-w-0 text-left">
+        <button type="button" data-profile-trigger @click="showProfilePanel = !showProfilePanel" :aria-expanded="showProfilePanel" aria-label="个人资料" class="flex items-center gap-3 flex-1 min-w-0 text-left">
           <div class="w-8 h-8 rounded-full bg-wut-600 flex items-center justify-center text-white text-xs font-bold shrink-0 overflow-hidden">
             <img v-if="authStore.user?.avatar && !avatarFailed" :src="authStore.user.avatar" alt="头像" class="w-full h-full object-cover" @error="avatarFailed = true" />
             <span v-else>{{ (authStore.user?.name || '?')[0] }}</span>
@@ -187,19 +199,23 @@ watch(showProfilePanel, (val) => {
           <ChevronUp :size="14" class="text-slate-400 dark:text-gray-500 shrink-0 transition-transform" :class="showProfilePanel ? 'rotate-0' : 'rotate-180'" />
         </button>
         <button
+          type="button"
           @click="themeStore.toggleDarkMode()"
           class="p-1.5 rounded-lg text-slate-400 dark:text-gray-500 hover:text-wut-600 dark:hover:text-wut-300 hover:bg-wut-50 dark:hover:bg-wut-900/20 transition-colors"
           :title="themeStore.darkMode ? '切换到浅色模式' : '切换到深色模式'"
+          :aria-label="themeStore.darkMode ? '切换到浅色模式' : '切换到深色模式'"
         >
-          <Sun v-if="themeStore.darkMode" :size="16" />
-          <Moon v-else :size="16" />
+          <Sun v-if="themeStore.darkMode" :size="16" aria-hidden="true" />
+          <Moon v-else :size="16" aria-hidden="true" />
         </button>
         <button
+          type="button"
           @click="handleLogout"
           class="p-1.5 rounded-lg text-slate-400 dark:text-gray-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
           title="退出登录"
+          aria-label="退出登录"
         >
-          <LogOut :size="16" />
+          <LogOut :size="16" aria-hidden="true" />
         </button>
       </div>
 

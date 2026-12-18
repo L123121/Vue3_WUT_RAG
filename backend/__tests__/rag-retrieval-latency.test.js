@@ -40,6 +40,41 @@ describe('检索关键路径', () => {
     }
   });
 
+  it('跨文档分解子查询不等待 rewrite 完成即并行检索', async () => {
+    let finishRewrite;
+    const rewrite = new Promise(resolve => { finishRewrite = resolve; });
+    const shouldRewrite = vi.spyOn(queryRewrite, 'shouldRewriteQuery').mockReturnValue(true);
+    const rewriteQuery = vi.spyOn(queryRewrite, 'rewriteQuery').mockReturnValue(rewrite);
+    const seen = [];
+    const svc = {
+      searchTopK: 10,
+      queryDecomposeEnabled: true,
+      queryDecomposeMax: 3,
+      hydeEnabled: false,
+      stepBackEnabled: false,
+      aiService: {},
+      _recordTraceStage: vi.fn(),
+      retrieveCandidates: vi.fn(async (_q, opts) => {
+        seen.push(opts.queryVariant);
+        if (opts.queryVariant === 'original') return { candidates: [{ id: 'original', score: 0.9 }], trace: {} };
+        return { candidates: [{ id: opts.queryVariant, score: 0.5 }], trace: {} };
+      }),
+    };
+    try {
+      const pending = retrieval.dualRetrieve(svc, '武汉理工大学和华中科技大学的区别', [], {});
+      await Promise.resolve();
+      await Promise.resolve();
+      // rewrite 尚未返回，子查询检索已启动
+      expect(seen.some(v => v.startsWith('sub:'))).toBe(true);
+      finishRewrite(null);
+      const result = await pending;
+      expect(result.candidates.map(c => c.id)).toEqual(['original', 'sub:0:comparison', 'sub:1:comparison']);
+    } finally {
+      shouldRewrite.mockRestore();
+      rewriteQuery.mockRestore();
+    }
+  });
+
   it('没有改写时原问题只检索一次', async () => {
     const shouldRewrite = vi.spyOn(queryRewrite, 'shouldRewriteQuery').mockReturnValue(false);
     const svc = {

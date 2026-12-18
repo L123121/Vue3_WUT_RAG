@@ -119,12 +119,16 @@ class RequestQueue {
   get maxPending() { return this._maxPending; }
 }
 
-// 单例：全项目共享一个 LLM 队列
+// 单例：交互式请求共享主队列；后台增强（记忆提取/压缩、百科互链）走独立低优先级队列，
+// 不挤占用户对话的并发槽位
 const llmQueue = new RequestQueue(LLM_CONCURRENCY);
+const LLM_BACKGROUND_CONCURRENCY = Math.max(1, parseInt(process.env.LLM_BACKGROUND_CONCURRENCY || '1', 10));
+const backgroundQueue = new RequestQueue(LLM_BACKGROUND_CONCURRENCY, { maxPending: 50, waitTimeoutMs: 30000 });
 
 module.exports = {
   RequestQueue,
   llmQueue,
+  backgroundQueue,
   QueueOverflowError,
   QueueWaitTimeoutError,
   createAbortError,

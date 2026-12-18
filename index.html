@@ -15,8 +15,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
-    <!-- Google Fonts: 非阻塞加载（国内网络可能超时，不影响页面渲染） -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <!-- Google Fonts: 非阻塞加载（国内网络可能超时，不影响页面渲染）。
+         改由 main.js 动态插入 <link>，避免内联 onload 事件属性被严格 CSP（无 unsafe-inline）拦截。 -->
     <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet" /></noscript>
   </head>
   <body>

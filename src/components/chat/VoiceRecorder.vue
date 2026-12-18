@@ -46,6 +46,7 @@ let audioCtx = null;
 let analyser = null;
 let audioStream = null;
 let rafId = null;
+let waveformResize = null;
 const canvasRef = ref(null);
 
 const getSpeechRecognition = () => {
@@ -104,7 +105,9 @@ const drawWaveform = () => {
   };
   draw();
 
-  // 监听尺寸变化
+  // 监听尺寸变化（保存句柄，停止/卸载时移除，避免多次录音累积闭包）
+  if (waveformResize) window.removeEventListener('resize', waveformResize);
+  waveformResize = resize;
   window.addEventListener('resize', resize);
 };
 
@@ -127,6 +130,7 @@ const setupAudioVisualization = async () => {
 
 const stopAudioVisualization = () => {
   if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+  if (waveformResize) { window.removeEventListener('resize', waveformResize); waveformResize = null; }
   if (audioStream) { audioStream.getTracks().forEach((t) => t.stop()); audioStream = null; }
   if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
   analyser = null;
@@ -290,8 +294,8 @@ defineExpose({ startVoiceInput, stopVoiceInput, isRecording: recognizing, state 
   <div class="flex items-center gap-1 shrink-0">
     <!-- 错误提示 -->
     <Transition name="fade">
-      <div v-if="state === 'error'" class="flex items-center gap-1 text-red-500 text-xs" :title="errorMessage">
-        <AlertCircle :size="14" />
+      <div v-if="state === 'error'" role="alert" class="flex items-center gap-1 text-red-500 text-xs" :title="errorMessage">
+        <AlertCircle :size="14" aria-hidden="true" />
       </div>
     </Transition>
 
@@ -300,6 +304,7 @@ defineExpose({ startVoiceInput, stopVoiceInput, isRecording: recognizing, state 
       <canvas
         v-if="state === 'listening' || state === 'recognizing'"
         ref="canvasRef"
+        aria-hidden="true"
         class="h-8 w-20 rounded bg-slate-50 dark:bg-slate-900/40"
       ></canvas>
     </Transition>
@@ -321,9 +326,10 @@ defineExpose({ startVoiceInput, stopVoiceInput, isRecording: recognizing, state 
         disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
       ]"
       :title="state === 'error' ? errorMessage : (recognizing ? '点击停止录音' : '点击开始语音输入')"
+      :aria-label="state === 'error' ? errorMessage : (recognizing ? '停止语音输入' : '开始语音输入')"
     >
-      <MicOff v-if="state === 'error'" :size="18" />
-      <Mic v-else :size="18" />
+      <MicOff v-if="state === 'error'" :size="18" aria-hidden="true" />
+      <Mic v-else :size="18" aria-hidden="true" />
     </button>
   </div>
 </template>

@@ -43,10 +43,11 @@ const formatAgentTotalMs = (ms) => {
   <div class="mt-2 rounded-xl border border-wut-100 dark:border-wut-900/50 bg-wut-50/50 dark:bg-wut-950/20 overflow-hidden">
     <button
       type="button"
+      :aria-expanded="toolPanelOpen"
       class="w-full flex items-center gap-2 px-3 py-2 text-left text-xs font-medium text-wut-700 dark:text-wut-300 hover:bg-wut-100/50 dark:hover:bg-wut-900/20 transition-colors"
       @click="toolPanelOpen = !toolPanelOpen"
     >
-      <span class="w-1.5 h-1.5 rounded-full bg-wut-500 animate-pulse"></span>
+      <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-wut-500 animate-pulse"></span>
       <span>工具调用 {{ toolCalls.length }} 次</span>
       <span class="ml-auto text-wut-400 dark:text-wut-500 transition-transform" :class="toolPanelOpen ? 'rotate-180' : ''">▾</span>
     </button>

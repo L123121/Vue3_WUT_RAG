@@ -356,7 +356,7 @@ onMounted(loadDashboard);
           <div class="heading-chip"><Activity :size="14" /> 协议审计</div>
         </div>
         <form class="mt-5 flex flex-col gap-2 sm:flex-row" @submit.prevent="loadRunEvents">
-          <input v-model="runIdInput" class="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono outline-none focus:border-cyan-400 dark:border-slate-700 dark:bg-slate-900" placeholder="输入 runId，例如 run_..." />
+          <input v-model="runIdInput" aria-label="运行事件回放的 runId" class="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono outline-none focus:border-cyan-400 dark:border-slate-700 dark:bg-slate-900" placeholder="输入 runId，例如 run_..." />
           <button type="submit" class="task-button" :disabled="replayLoading || !runIdInput.trim()">{{ replayLoading ? '读取中…' : '加载回放' }}</button>
         </form>
         <p v-if="replayError" class="mt-2 text-xs font-semibold text-rose-600 dark:text-rose-300">{{ replayError }}</p>

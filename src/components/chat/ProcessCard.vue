@@ -48,14 +48,17 @@ const materials = computed(() => (Array.isArray(props.card?.materials) ? props.c
             type="button"
             class="mt-0.5 shrink-0 transition-colors cursor-pointer"
             :title="checked.has(index) ? '标记为未完成' : '标记为已完成'"
+            :aria-label="`第 ${index + 1} 步：${checked.has(index) ? '标记为未完成' : '标记为已完成'}`"
+            :aria-pressed="checked.has(index)"
             @click="toggleStep(index)"
           >
             <CheckCircle2
               v-if="checked.has(index)"
               :size="18"
+              aria-hidden="true"
               class="text-emerald-500 dark:text-emerald-400"
             />
-            <Circle v-else :size="18" class="text-wut-400 dark:text-wut-500/70 group-hover:text-wut-600 dark:group-hover:text-wut-400" />
+            <Circle v-else :size="18" aria-hidden="true" class="text-wut-400 dark:text-wut-500/70 group-hover:text-wut-600 dark:group-hover:text-wut-400" />
           </button>
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">

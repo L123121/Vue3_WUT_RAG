@@ -1,6 +1,19 @@
 import { describe, it, expect, vi } from "vitest";
 
-const { generateHydeDocument, generateStepBackQuery } = require("../src/services/rag/rag-query-rewrite.service");
+const { generateHydeDocument, generateStepBackQuery, rewriteQuery } = require("../src/services/rag/rag-query-rewrite.service");
+
+describe("rewriteQuery 请求参数", () => {
+  it("透传 AbortSignal 与 traceId 到 LLM 调用", async () => {
+    const ai = mockAi("补全后的问题");
+    const signal = new AbortController().signal;
+    await rewriteQuery("这个具体怎么办理呢", [{ role: "user", content: "旧问题" }], ai, { signal, traceId: "trace_rewrite" });
+    expect(ai.getCompletion).toHaveBeenCalledWith(
+      expect.any(String),
+      [],
+      expect.objectContaining({ signal, traceId: "trace_rewrite" }),
+    );
+  });
+});
 
 function mockAi(content) {
   return {

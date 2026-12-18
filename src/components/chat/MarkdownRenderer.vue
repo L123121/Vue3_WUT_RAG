@@ -53,7 +53,8 @@ const renderMarkdownMain = (content) => {
     return wrapHighlight(applyCitationBadges(sanitized, props.sources));
   } catch (e) {
     console.error('[MarkdownRenderer] 渲染失败:', e);
-    return content;
+    // 异常兜底必须转义：返回值会直接经 v-html 输出，返回原文等于绕过 DOMPurify
+    return escapeHtml(String(content));
   }
 };
 

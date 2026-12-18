@@ -4,7 +4,7 @@ const config = require('../../config');
 const { logEvent } = require('../observability/observability.service');
 
 const DEFAULT_COLLECTION = 'wuli_elf_chunks';
-const DENSE_DIM = 512;
+const DEFAULT_DENSE_DIM = 512;
 // Qdrant(actix-web) 默认单请求体上限 ~2MB：长 parentText 下 128 条/批会超限被断连(EPIPE)，
 // 减小批量 + 失败重试，保证大文档重建稳定
 const BATCH_SIZE = 32;
@@ -17,7 +17,7 @@ const UPSERT_MAX_RETRY = 3;
  *   addChunks / search / deleteByDocId / resetCollection / count / isAvailable / ensureReady / setDocumentProvider
  *
  * 设计：
- *   - collection 命名向量：dense(512d, Cosine) + sparse(idf modifier)
+ *   - collection 命名向量：dense(维度随 EMBEDDING_DIMENSIONS, Cosine) + sparse(idf modifier)
  *   - payload 存全量元数据：docId / parentId / parentIdx / parentText / title / category / chunkIndex / text
  *   - point id：原始字符串 id（docId_sent_i）确定性哈希为 uint32，冲突时线性探测
  *   - search：dense + sparse 两次查询，客户端按 weights 加权融合（与文件版评分语义一致）
@@ -35,8 +35,12 @@ class QdrantVectorStore {
     this.url = vectorConfig.qdrantUrl || 'http://localhost:6333';
     this.apiKey = vectorConfig.qdrantApiKey || '';
     this.collectionName = vectorConfig.collectionName || DEFAULT_COLLECTION;
+    this.denseDim = config.embedding?.dimensions || DEFAULT_DENSE_DIM;
     // payload 关键词索引（docId/category）：元数据过滤由全量扫描变为索引查找
     this.payloadIndexEnabled = vectorConfig.payloadIndexEnabled !== false;
+    // payload 瘦身：每个父段落只在首个子块 payload 里存 parentText，
+    // 其余子块存 parentPointId 供检索时一次性 retrieve 回填
+    this.parentTextDedup = vectorConfig.parentTextDedup !== false;
     // 标量量化（'int8'）：向量内存约省 75%；对已存在 collection 需重建后才全量生效
     this.quantization = vectorConfig.quantization || '';
 
@@ -49,12 +53,14 @@ class QdrantVectorStore {
     // 连接失败时 _ready 仍置 true(解除 _waitConnected 阻塞,各操作按 _client 判空降级),
     // 由 _connected + _scheduleReconnect 驱动后台自动重连
     this._connected = false;
+    this._hasConnected = false; // 区分首次连接与故障恢复重连
     this._reconnectTimer = null;
     this._reconnectAttempts = 0;
     this._documentProvider = documentProvider;
     this._initializing = false;
     this._pointCount = 0;
     this._idMap = new Map(); // hash → originalId，用于碰撞探测
+    this._dimensionMismatch = null; // 现有 collection 维度与配置不一致（配置错误不自动重连）
 
     this._connect();
   }
@@ -86,7 +92,7 @@ class QdrantVectorStore {
         const quantization = this._quantizationConfig();
         await this._client.createCollection(this.collectionName, {
           vectors: {
-            dense: { size: DENSE_DIM, distance: 'Cosine', on_disk: false },
+            dense: { size: this.denseDim, distance: 'Cosine', on_disk: false },
           },
           sparse_vectors: {
             sparse: { modifier: 'idf' },
@@ -95,11 +101,12 @@ class QdrantVectorStore {
         });
         logEvent('info', 'vector_store_collection_created', {
           collection: this.collectionName,
-          denseDim: DENSE_DIM,
+          denseDim: this.denseDim,
           quantization: quantization || null,
         });
       } else {
         logEvent('info', 'vector_store_collection_connected', { collection: this.collectionName });
+        await this._validateCollectionDimension();
         // 已存在的 collection 补配量化：新写入的点开始量化，存量点需重建后全量生效
         if (this.quantization === 'int8') {
           try {
@@ -113,7 +120,9 @@ class QdrantVectorStore {
       await this._ensurePayloadIndexes();
       const count = await this._client.count(this.collectionName, { exact: true });
       this._pointCount = count.count || 0;
+      const wasReconnect = this._hasConnected === true;
       this._connected = true;
+      this._hasConnected = true;
       this._reconnectAttempts = 0;
       if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
       // 重连成功(含首次连接):重置就绪检查状态,让下一次 ensureReady 重新执行
@@ -123,7 +132,20 @@ class QdrantVectorStore {
       this._ready = true;
       if (this._readyResolve) this._readyResolve();
       logEvent('info', 'vector_store_ready', { pointCount: this._pointCount });
+      // 故障恢复后的重连：自动触发空库检查/从文档库重建（此前只重置标记、无人调用 ensureReady，
+      // 启动时 Qdrant 不可用→恢复后空库会一直静默返回空结果直到重启）
+      if (wasReconnect && this._documentProvider) void this.ensureReady();
     } catch (err) {
+      // 维度不匹配是配置错误（换了 Embedding 模型却没换 collection），重连无法自愈：
+      // 标记不健康并交由 /api/ready 拦截，不再安排后台重连刷日志
+      if (err.code === 'VECTOR_DIMENSION_MISMATCH') {
+        this._dimensionMismatch = { expected: this.denseDim, actual: err.actualDim ?? null, message: err.message };
+        this._client = null;
+        this._connected = false;
+        this._ready = true;
+        if (this._readyResolve) this._readyResolve();
+        return;
+      }
       // 降级放行(与原行为一致):search 等操作按 _client 判空返回空结果;
       // 差别在于现在会安排后台重连,而不是打一条 warn 后永久吞掉故障。
       // _client 必须置空:探测失败时客户端实例已创建,若保留,search 会带着
@@ -134,6 +156,40 @@ class QdrantVectorStore {
       this._ready = true;
       if (this._readyResolve) this._readyResolve();
       this._scheduleReconnect();
+    }
+  }
+
+  /**
+   * 校验已存在 collection 的 dense 维度与当前 EMBEDDING_DIMENSIONS 一致。
+   * 切换远程 bge-m3（1024 维）却复用旧 512 维集合时，给出明确配置错误，
+   * 而不是等到首次 upsert/search 才收到 Qdrant 的晦涩报错。
+   */
+  async _validateCollectionDimension() {
+    if (!this._client || typeof this._client.getCollection !== 'function') return;
+    try {
+      const info = await this._client.getCollection(this.collectionName);
+      const vectors = info?.config?.params?.vectors;
+      let actualDim = null;
+      if (vectors && typeof vectors === 'object') {
+        if (Number.isFinite(vectors.size)) actualDim = vectors.size;
+        else if (vectors.dense && Number.isFinite(vectors.dense.size)) actualDim = vectors.dense.size;
+      }
+      if (actualDim !== null && actualDim !== this.denseDim) {
+        const message = `Qdrant collection "${this.collectionName}" 的 dense 维度为 ${actualDim}，与当前 EMBEDDING_DIMENSIONS=${this.denseDim} 不一致；切换 Embedding 模型时请使用新的 QDRANT_COLLECTION 并全量重建索引`;
+        logEvent('error', 'vector_store_dense_dim_mismatch', {
+          collection: this.collectionName,
+          expectedDim: this.denseDim,
+          actualDim,
+        });
+        const err = new Error(message);
+        err.code = 'VECTOR_DIMENSION_MISMATCH';
+        err.actualDim = actualDim;
+        throw err;
+      }
+    } catch (err) {
+      if (err.code === 'VECTOR_DIMENSION_MISMATCH') throw err;
+      // 低版本 Qdrant / 权限不足以读取 collection 信息时不阻断连接（保持向后兼容）
+      logEvent('warn', 'vector_store_collection_info_failed', { error: err.message });
     }
   }
 
@@ -249,6 +305,8 @@ class QdrantVectorStore {
     await this._waitConnected();
     if (!this._client) throw new Error('Qdrant not initialized');
 
+    // parentId → 首个子块的 pointId（同一批 addChunks 内某个父段落只有一个 payload 带 parentText）
+    const firstPointByParent = new Map();
     const points = [];
     for (let i = 0; i < ids.length; i++) {
       const metadata = metadatas[i] || {};
@@ -256,6 +314,18 @@ class QdrantVectorStore {
       if (!embedding?.dense?.length) continue;
 
       const pointId = this._toPointId(ids[i]);
+      const parentId = metadata.parentId || metadata.docId || '';
+      let parentText = metadata.parentText || '';
+      let parentPointId;
+      if (this.parentTextDedup) {
+        if (firstPointByParent.has(parentId)) {
+          parentPointId = firstPointByParent.get(parentId);
+          parentText = ''; // 冗余正文不重复存，检索时按 parentPointId 回填
+        } else {
+          firstPointByParent.set(parentId, pointId);
+          parentPointId = pointId;
+        }
+      }
       points.push({
         id: pointId,
         vector: {
@@ -266,9 +336,10 @@ class QdrantVectorStore {
           id: ids[i],
           text: documents[i] || '',
           docId: metadata.docId || '',
-          parentId: metadata.parentId || metadata.docId || '',
+          parentId,
           parentIdx: metadata.parentIdx ?? -1,
-          parentText: metadata.parentText || '',
+          parentText,
+          ...(this.parentTextDedup ? { parentPointId } : {}),
           title: metadata.title || '',
           category: metadata.category || '',
           chunkIndex: metadata.chunkIndex ?? -1,
@@ -337,6 +408,7 @@ class QdrantVectorStore {
         docId: point.payload?.docId || '',
         parentId: point.payload?.parentId || point.payload?.docId || '',
         parentText: point.payload?.parentText || '',
+        parentPointId: point.payload?.parentPointId ?? null,
         parentIdx: point.payload?.parentIdx ?? -1,
         text: point.payload?.text || '',
         title: point.payload?.title || '',
@@ -382,7 +454,46 @@ class QdrantVectorStore {
     }
 
     fused.sort((a, b) => b.score - a.score);
-    return fused.slice(0, topK);
+    const results = fused.slice(0, topK);
+    await this._hydrateParentTexts(results);
+    return results;
+  }
+
+  /**
+   * 回填被去重掉的 parentText（仅命中首个子块之外的子块时需要）。
+   * 按 parentPointId 一次 retrieve 批量取回，失败只告警不影响检索结果。
+   */
+  async _hydrateParentTexts(items) {
+    const missing = items.filter((item) => !item.parentText
+      && item.parentPointId !== null && item.parentPointId !== undefined);
+    if (missing.length === 0) return;
+    if (!this._client || typeof this._client.retrieve !== 'function') return;
+
+    const pointIds = [...new Set(missing.map((item) => item.parentPointId))];
+    try {
+      const points = await this._client.retrieve(this.collectionName, {
+        ids: pointIds,
+        with_payload: ['parentText'],
+        with_vector: false,
+      });
+      const byPointId = new Map();
+      for (const point of points || []) {
+        const text = point?.payload?.parentText;
+        if (typeof text === 'string' && text.length > 0) byPointId.set(point.id, text);
+      }
+      for (const item of missing) {
+        const text = byPointId.get(item.parentPointId);
+        if (text) item.parentText = text;
+      }
+      if (byPointId.size < pointIds.length) {
+        logEvent('warn', 'vector_store_parent_text_partial', {
+          requested: pointIds.length,
+          hydrated: byPointId.size,
+        });
+      }
+    } catch (err) {
+      logEvent('warn', 'vector_store_parent_text_hydrate_failed', { error: err.message });
+    }
   }
 
   async deleteByDocId(docId) {
@@ -465,6 +576,17 @@ class QdrantVectorStore {
    * /ready 使用它避免健康探针本身制造 Qdrant 请求风暴。
    */
   getHealth() {
+    if (this._dimensionMismatch) {
+      return {
+        status: 'unavailable',
+        connected: false,
+        reason: 'dense_dimension_mismatch',
+        expectedDim: this._dimensionMismatch.expected,
+        actualDim: this._dimensionMismatch.actual,
+        message: this._dimensionMismatch.message,
+        collection: this.collectionName,
+      };
+    }
     if (this._connected && this._client) {
       if (this._initializing || !this._readyChecked) {
         return {

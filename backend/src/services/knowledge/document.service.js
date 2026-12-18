@@ -17,6 +17,22 @@ const VECTOR_STATUS = Object.freeze({
   FAILED: 'failed',
 });
 
+// 文档列表只需摘要字段：刻意不含 content（正文可能数十 KB），
+// 存储层用 hmget 只取这些列，避免每次翻页把所有文档正文都读进内存
+const DOC_LIST_FIELDS = Object.freeze([
+  'id',
+  'title',
+  'category',
+  'contentLength',
+  'sourceRevision',
+  'chunkCount',
+  'vectorStatus',
+  'vectorMessage',
+  'vectorUpdatedAt',
+  'createdAt',
+  'metadata',
+]);
+
 class DocumentService {
   constructor(options = {}) {
     this.store = options.store || store;
@@ -209,6 +225,8 @@ class DocumentService {
     // 评测数据集里硬编码的 relevant_doc_ids 才有可复现的可能（见 utils/doc-id.js）
     const docId = deriveDocId(title, category);
     const now = Date.now();
+    // 入库时固化正文 sha256：列表/详情/证据报告直接复用，避免每次读取重算全文哈希
+    const sourceRevision = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 
     const docMetadata = {
       id: docId,
@@ -219,6 +237,7 @@ class DocumentService {
       // 占位 0，索引完成后由 indexDocument 返回的真实切片数覆盖
       chunkCount: 0,
       contentHash,
+      sourceRevision,
       createdAt: now,
       vectorStatus: VECTOR_STATUS.INDEXING,
       vectorMessage: '正在建立向量索引',
@@ -256,6 +275,8 @@ class DocumentService {
           indexedChunkCount,
           chunkCount: indexedChunkCount,
         });
+        // 索引完成后再刷新一次 corpus 版本：清掉索引窗口期内写入的"缺新文档"候选缓存
+        this._markCorpusChanged('document_index_ready', docId);
         logEvent('info', 'document_vector_index_done', { docId, chunks: indexedChunkCount });
         return {
           vectorStatus: VECTOR_STATUS.READY,
@@ -270,6 +291,7 @@ class DocumentService {
           vectorMessage,
           vectorUpdatedAt: Date.now(),
         });
+        this._markCorpusChanged('document_index_failed', docId);
         logEvent('error', 'document_vector_index_failed', { docId, message: vectorMessage });
         return {
           vectorStatus: VECTOR_STATUS.FAILED,
@@ -327,10 +349,12 @@ class DocumentService {
       throw new Error('文档不存在');
     }
 
-    // 异步删除向量索引（不阻塞响应）
-    this.indexingService.removeDocument(docId).catch(err => {
+    // 删除向量索引后再 bump corpus 版本：避免删除窗口期内并发查询命中已删向量并写入新版本缓存
+    try {
+      await this.indexingService.removeDocument(docId);
+    } catch (err) {
       logEvent('warn', 'document_vector_index_delete_failed', { docId, error: err.message });
-    });
+    }
 
     // 清理内容哈希索引，避免删除后同内容文档被误判为重复
     if (docMeta.contentHash) {
@@ -363,18 +387,67 @@ class DocumentService {
     return docs.documents.length > 0;
   }
 
-  async listDocuments(options = {}) {
-    const { category, page = 1, limit = 20 } = options;
-
-    const docIds = await this.store.smembers('documents:all');
+  /**
+   * 读取文档列表摘要（不含正文）。
+   * 优先走存储层 hmget 仅取摘要字段；老存储实现没有 hmget 时回退 hgetall。
+   */
+  async _readDocListMetas(docIds) {
+    if (docIds.length === 0) return [];
+    if (typeof this.store.hmget === 'function') {
+      const pipeline = typeof this.store.pipeline === 'function' ? this.store.pipeline() : null;
+      if (pipeline && typeof pipeline.hmget === 'function') {
+        docIds.forEach(id => pipeline.hmget(`document:${id}`, DOC_LIST_FIELDS));
+        const results = await pipeline.exec();
+        return results
+          .map(([err, data]) => (err ? null : data))
+          .filter(d => d && d.id);
+      }
+      const rows = await Promise.all(docIds.map(id => this.store.hmget(`document:${id}`, DOC_LIST_FIELDS)));
+      return rows.filter(d => d && d.id);
+    }
 
     const pipeline = this.store.pipeline();
     docIds.forEach(id => pipeline.hgetall(`document:${id}`));
     const results = await pipeline.exec();
-
-    let documents = results
+    return results
       .map(([, data]) => data)
-      .filter(d => d && d.id)
+      .filter(d => d && d.id);
+  }
+
+  /**
+   * 为历史文档补 sourceRevision（旧版本未落库该字段）。
+   * 列表路径不读 content，缺失时按需单读一次正文并把结果写回，后续列表零额外开销。
+   */
+  async _backfillSourceRevisions(metas) {
+    for (const meta of metas) {
+      if (!meta || meta.sourceRevision) continue;
+      if (typeof meta.content === 'string') {
+        meta.sourceRevision = crypto.createHash('sha256').update(meta.content, 'utf8').digest('hex');
+        continue;
+      }
+      if (typeof this.store.hget !== 'function') continue;
+      try {
+        const content = await this.store.hget(`document:${meta.id}`, 'content');
+        if (typeof content !== 'string') continue;
+        const revision = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+        meta.sourceRevision = revision;
+        if (typeof this.store.hset === 'function') {
+          Promise.resolve(this.store.hset(`document:${meta.id}`, { sourceRevision: revision })).catch(() => {});
+        }
+      } catch (err) {
+        logEvent('warn', 'document_source_revision_backfill_failed', { docId: meta.id, error: err.message });
+      }
+    }
+  }
+
+  async listDocuments(options = {}) {
+    const { category, page = 1, limit = 20 } = options;
+
+    const docIds = await this.store.smembers('documents:all');
+    const metas = await this._readDocListMetas(docIds);
+    await this._backfillSourceRevisions(metas);
+
+    let documents = metas
       .map(d => this._normalizeDocMeta(d, { includeContent: false }));
 
     if (category) {
@@ -409,7 +482,10 @@ class DocumentService {
       title: docMeta.title,
       category: docMeta.category,
       contentLength: parseInt(docMeta.contentLength) || 0,
-      sourceRevision: crypto.createHash('sha256').update(String(docMeta.content || ''), 'utf8').digest('hex'),
+      sourceRevision: docMeta.sourceRevision
+        || (typeof docMeta.content === 'string'
+          ? crypto.createHash('sha256').update(docMeta.content, 'utf8').digest('hex')
+          : ''),
       chunkCount: parseInt(docMeta.chunkCount) || 0,
       vectorStatus: docMeta.vectorStatus || VECTOR_STATUS.LOCAL_ONLY,
       vectorMessage: docMeta.vectorMessage || '',

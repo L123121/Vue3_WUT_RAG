@@ -11,6 +11,12 @@ const DEFAULT_TIMEOUT = 60000;
 const DEFAULT_RETRIES = 2;
 const RETRYABLE_STATUS = [408, 429, 502, 503, 504];
 
+const deadlineError = () => {
+  const error = new Error('请求超过总时限，已中止重试');
+  error.code = 'DEADLINE_EXCEEDED';
+  return error;
+};
+
 const waitForRetry = (delayMs, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) {
     const error = new Error('客户端已断开');
@@ -59,6 +65,7 @@ async function request(options, body, signal) {
   const timeout = options.timeout || DEFAULT_TIMEOUT;
   const retries = options.retries ?? DEFAULT_RETRIES;
   const retryOn5xx = options.retryOn5xx !== false;
+  const deadlineAt = Number(options.deadlineAt) || 0;
 
   const reqOptions = {
     ...options,
@@ -67,12 +74,20 @@ async function request(options, body, signal) {
   };
   delete reqOptions.retries;
   delete reqOptions.retryOn5xx;
+  delete reqOptions.deadlineAt;
 
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (deadlineAt && Date.now() >= deadlineAt) {
+      lastError = deadlineError();
+      break;
+    }
+    const attemptTimeout = deadlineAt
+      ? Math.min(timeout, Math.max(1, deadlineAt - Date.now()))
+      : timeout;
     const start = Date.now();
     try {
-      const result = await _sendRequest(reqOptions, body, signal);
+      const result = await _sendRequest({ ...reqOptions, timeout: attemptTimeout }, body, signal);
       metrics.recordLatency('http', Date.now() - start);
       return result;
     } catch (err) {
@@ -86,6 +101,11 @@ async function request(options, body, signal) {
       );
       if (!shouldRetry) break;
       const delay = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 500, 10000);
+      // 剩余总预算不足以完成下一次退避等待 + 最小请求时间：直接收敛，避免"重试放大到数分钟"
+      if (deadlineAt && Date.now() + delay >= deadlineAt) {
+        lastError = deadlineError();
+        break;
+      }
       await waitForRetry(delay, signal);
     }
   }
@@ -105,6 +125,7 @@ async function requestStream(options, body, signal) {
   const timeout = options.timeout || DEFAULT_TIMEOUT;
   const retries = options.retries ?? DEFAULT_RETRIES;
   const retryOn5xx = options.retryOn5xx !== false;
+  const deadlineAt = Number(options.deadlineAt) || 0;
   const reqOptions = {
     ...options,
     agent,
@@ -112,12 +133,20 @@ async function requestStream(options, body, signal) {
   };
   delete reqOptions.retries;
   delete reqOptions.retryOn5xx;
+  delete reqOptions.deadlineAt;
 
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (deadlineAt && Date.now() >= deadlineAt) {
+      lastError = deadlineError();
+      break;
+    }
+    const attemptTimeout = deadlineAt
+      ? Math.min(timeout, Math.max(1, deadlineAt - Date.now()))
+      : timeout;
     const start = Date.now();
     try {
-      const res = await _sendStreamRequest(reqOptions, body, signal);
+      const res = await _sendStreamRequest({ ...reqOptions, timeout: attemptTimeout }, body, signal);
       metrics.recordLatency('http', Date.now() - start);
       return res;
     } catch (err) {
@@ -133,6 +162,10 @@ async function requestStream(options, body, signal) {
       );
       if (!shouldRetry) break;
       const delay = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 500, 10000);
+      if (deadlineAt && Date.now() + delay >= deadlineAt) {
+        lastError = deadlineError();
+        break;
+      }
       await waitForRetry(delay, signal);
     }
   }

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
 
 const props = defineProps({
   code: { type: String, default: '' },
@@ -9,12 +9,15 @@ const props = defineProps({
 const emit = defineEmits(['close']);
 
 const iframeRef = ref(null);
+const dialogRef = ref(null);
 const output = ref([]);
 const isRunning = ref(false);
 const executionTime = ref(null);
+let pendingScript = null;
+let previouslyFocused = null;
 
-// 生成沙箱 HTML
-const sandboxHtml = computed(() => {
+// 生成注入沙箱的脚本源码（由 /sandbox-runner.html 用 script 元素执行）
+const sandboxScript = computed(() => {
   if (props.language !== 'javascript' && props.language !== 'js') {
     return '';
   }
@@ -92,21 +95,7 @@ const sandboxHtml = computed(() => {
     })();
   `;
 
-  return `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <meta charset="UTF-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-        <style>
-          body { margin: 0; padding: 0; }
-        </style>
-      </head>
-      <body>
-        <script>${wrappedCode}</scr${'ipt'}>
-      </body>
-    </html>
-  `;
+  return wrappedCode;
 });
 
 // 监听 iframe 消息
@@ -116,6 +105,16 @@ const handleMessage = (event) => {
   if (!win || event.source !== win) return;
 
   const { type, method, content, duration } = event.data || {};
+
+  if (type === 'ready') {
+    // 沙箱页加载完成：如有待执行脚本则下发（每次运行都重载 iframe 清空上下文）
+    if (isRunning.value && pendingScript !== null) {
+      const script = pendingScript;
+      pendingScript = null;
+      win.postMessage({ type: 'run', script }, '*');
+    }
+    return;
+  }
 
   if (type === 'console') {
     output.value.push({
@@ -164,14 +163,16 @@ const runCode = () => {
   isRunning.value = true;
   clearRunTimer();
 
-  // 重新加载 iframe
+  // 重新加载沙箱 iframe 清空上次执行上下文；ready 后由 handleMessage 下发脚本
+  pendingScript = sandboxScript.value;
   if (iframeRef.value) {
-    iframeRef.value.srcdoc = sandboxHtml.value;
+    iframeRef.value.src = `/sandbox-runner.html?run=${Date.now()}`;
     runTimer = setTimeout(() => {
       if (isRunning.value) {
         isRunning.value = false;
-        // 销毁 iframe 停止执行
-        if (iframeRef.value) iframeRef.value.srcdoc = '';
+        pendingScript = null;
+        // 导航到空白沙箱页，强制销毁仍在执行的旧上下文
+        if (iframeRef.value) iframeRef.value.src = `/sandbox-runner.html?idle=${Date.now()}`;
         output.value.push({
           type: 'error',
           content: `执行超时（超过 ${EXEC_TIMEOUT_MS / 1000}s），可能包含死循环`,
@@ -204,30 +205,45 @@ const getOutputClass = (type) => {
   return classes[type] || 'text-gray-200';
 };
 
-onMounted(() => {
+const handleKeydown = (event) => {
+  if (event.key === 'Escape') close();
+};
+
+onMounted(async () => {
   window.addEventListener('message', handleMessage);
+  window.addEventListener('keydown', handleKeydown);
+  previouslyFocused = document.activeElement;
+  await nextTick();
+  dialogRef.value?.focus();
 });
 
 onUnmounted(() => {
+  clearRunTimer();
+  pendingScript = null;
   window.removeEventListener('message', handleMessage);
+  window.removeEventListener('keydown', handleKeydown);
+  if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+    previouslyFocused.focus();
+  }
+  previouslyFocused = null;
 });
 </script>
 
 <template>
   <div class="code-runner fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" @click.self="close">
-    <div class="bg-slate-900 rounded-xl shadow-2xl w-full max-w-3xl max-h-[80vh] flex flex-col border border-slate-700">
+    <div ref="dialogRef" role="dialog" aria-modal="true" aria-label="代码执行" tabindex="-1" class="bg-slate-900 rounded-xl shadow-2xl w-full max-w-3xl max-h-[80vh] flex flex-col border border-slate-700 outline-none">
       <!-- 头部 -->
       <div class="flex items-center justify-between px-4 py-3 border-b border-slate-700">
         <div class="flex items-center gap-2">
-          <svg class="w-5 h-5 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg class="w-5 h-5 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/>
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
           </svg>
           <span class="font-medium text-white">代码执行</span>
           <span class="text-xs text-gray-500 bg-slate-800 px-2 py-0.5 rounded">{{ language }}</span>
         </div>
-        <button @click="close" class="text-gray-400 hover:text-white transition-colors">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <button type="button" @click="close" aria-label="关闭代码执行窗口" title="关闭" class="text-gray-400 hover:text-white transition-colors">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
           </svg>
         </button>
@@ -241,16 +257,18 @@ onUnmounted(() => {
       <!-- 控制栏 -->
       <div class="flex items-center gap-2 px-4 py-2 border-b border-slate-700">
         <button
+          type="button"
           @click="runCode"
           :disabled="isRunning"
           class="flex items-center gap-1.5 px-3 py-1.5 bg-green-600 hover:bg-green-500 disabled:bg-slate-600 disabled:cursor-not-allowed text-white text-sm rounded-lg transition-colors"
         >
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/>
           </svg>
           {{ isRunning ? '执行中...' : '运行' }}
         </button>
         <button
+          type="button"
           @click="clearOutput"
           class="px-3 py-1.5 text-gray-400 hover:text-white text-sm rounded-lg hover:bg-slate-700 transition-colors"
         >
@@ -281,11 +299,15 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 隐藏的 iframe -->
+      <!-- 隐藏的沙箱 iframe（同源独立页面 + 单独 CSP，见 public/sandbox-runner.html） -->
       <iframe
         ref="iframeRef"
+        src="/sandbox-runner.html"
         sandbox="allow-scripts"
         class="hidden"
+        title="代码执行沙箱"
+        aria-hidden="true"
+        tabindex="-1"
       />
     </div>
   </div>

@@ -61,7 +61,7 @@ class ShortTermMemory {
     const prompt = `将以下 ${items.length} 条对话记忆压缩为一句连贯的话，保留关键信息（人物、事件、时间、地点、结论、偏好）。不要添加原文没有的信息。\n\n${texts}\n\n压缩摘要：`;
     try {
       // 后台增强任务豁免主流程成本预算（失败回退原文拼接）
-      const result = await costBudget.runWithoutBudget(() => this.aiService.getCompletion(prompt, [], { timeout: 5000, retries: 1 }));
+      const result = await costBudget.runWithoutBudget(() => this.aiService.getCompletion(prompt, [], { timeout: 5000, retries: 1, queue: 'background' }));
       const compressed = (result.content || "").trim().replace(/^["「『]|["」』]$/g, "");
       if (compressed && compressed.length > 5) return compressed;
     } catch (err) {

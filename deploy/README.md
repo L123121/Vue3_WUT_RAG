@@ -104,6 +104,8 @@ MySQL 是默认关系库。启动时自动执行 `backend/src/db/mysql-migration
 
 `docker compose up` 会启动 MySQL。在 `deploy/.env.production` 设置 `MYSQL_PASSWORD`、`DATABASE_BACKEND=mysql` 和指向 `mysql` 服务的 `DATABASE_URL`。只有显式 `DATABASE_BACKEND=sqlite` 才不使用 MySQL。
 
+> ⚠️ `docker-compose.yml` 中的 `${MYSQL_PASSWORD}` 等变量属于 Compose 插值，只读取 shell 环境或 `--env-file`，**不会**读取服务的 `env_file`。因此所有 compose 命令请带上 `--env-file deploy/.env.production`（例如 `docker compose --env-file deploy/.env.production -p wuli-elf up -d`），CI 部署脚本与 `scripts/backup.sh` 已按此处理。
+
 ### 3. 配置 nginx
 
 #### HTTPS 域名部署

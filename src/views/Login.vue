@@ -90,7 +90,7 @@
                     @input="clearError"
                   />
                 </span>
-                <span v-if="accountUsernameError" class="mt-2 block text-xs text-red-500">{{ accountUsernameError }}</span>
+                <span v-if="accountUsernameError" role="alert" class="mt-2 block text-xs text-red-500">{{ accountUsernameError }}</span>
               </label>
 
               <label class="block">
@@ -116,11 +116,11 @@
                     :aria-label="showPassword ? '隐藏密码' : '显示密码'"
                     @click="showPassword = !showPassword"
                   >
-                    <EyeOff v-if="showPassword" class="h-5 w-5" />
-                    <Eye v-else class="h-5 w-5" />
+                    <EyeOff v-if="showPassword" aria-hidden="true" class="h-5 w-5" />
+                    <Eye v-else aria-hidden="true" class="h-5 w-5" />
                   </button>
                 </span>
-                <span v-if="accountPasswordError" class="mt-2 block text-xs text-red-500">{{ accountPasswordError }}</span>
+                <span v-if="accountPasswordError" role="alert" class="mt-2 block text-xs text-red-500">{{ accountPasswordError }}</span>
               </label>
 
               <label v-if="accountMode === 'register'" class="block">
@@ -141,7 +141,7 @@
                     @input="clearError"
                   />
                 </span>
-                <span v-if="accountConfirmPasswordError" class="mt-2 block text-xs text-red-500">{{ accountConfirmPasswordError }}</span>
+                <span v-if="accountConfirmPasswordError" role="alert" class="mt-2 block text-xs text-red-500">{{ accountConfirmPasswordError }}</span>
               </label>
 
               <label v-if="accountMode === 'register'" class="block">
@@ -161,7 +161,7 @@
                     @input="clearError"
                   />
                 </span>
-                <span v-if="accountInviteCodeError" class="mt-2 block text-xs text-red-500">{{ accountInviteCodeError }}</span>
+                <span v-if="accountInviteCodeError" role="alert" class="mt-2 block text-xs text-red-500">{{ accountInviteCodeError }}</span>
               </label>
 
               <div class="text-center">
@@ -176,8 +176,8 @@
               </div>
             </div>
 
-            <div v-if="loading" class="flex items-start gap-3 rounded-2xl border border-wut-100 bg-wut-50/80 p-4 text-sm text-wut-800 dark:border-wut-500/20 dark:bg-wut-500/10 dark:text-wut-100">
-              <Clock3 class="mt-0.5 h-4 w-4 shrink-0" />
+            <div v-if="loading" role="status" aria-live="polite" class="flex items-start gap-3 rounded-2xl border border-wut-100 bg-wut-50/80 p-4 text-sm text-wut-800 dark:border-wut-500/20 dark:bg-wut-500/10 dark:text-wut-100">
+              <Clock3 aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0" />
               <p>{{ loadingHint }}</p>
             </div>
 
@@ -360,8 +360,15 @@ async function handleSubmit() {
 
     convStore.resetConversationState();
     prefetchRoute(redirectTarget.value);
-    prefetchAll();
     await router.replace(redirectTarget.value);
+    // 其余路由在首屏落地后的空闲时间预取，避免与跳转 chunk/首屏接口争带宽；
+    // 仅预取当前用户可访问的路由（普通用户不下载管理员页面代码）
+    const warmRoutes = () => prefetchAll({ isAdmin: authStore.isAdmin });
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(warmRoutes, { timeout: 3000 });
+    } else {
+      setTimeout(warmRoutes, 300);
+    }
   } catch (loginError) {
     console.error('[Login] failed:', loginError);
     error.value = formatLoginError(loginError);

@@ -63,6 +63,9 @@ jobs:
         with:
           node-version: 20
           cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
 
       - name: Install frontend dependencies
         run: npm ci --ignore-scripts
@@ -137,6 +140,7 @@ jobs:
         run: npm run eval:rag-baseline
         env:
           EVAL_API_BASE: ${{ secrets.RAG_EVAL_API_BASE }}
+          EVAL_AUTH_TOKEN: ${{ secrets.RAG_EVAL_AUTH_TOKEN }}
           EVAL_MIN_RECALL5: ${{ vars.RAG_GATE_MIN_RECALL5 || '0.80' }}
 
       - name: Enforce RAG quality gate
@@ -164,7 +168,6 @@ jobs:
           path: backend/scripts/rag-eval/results/
           if-no-files-found: ignore
           retention-days: 90
-          EVAL_AUTH_TOKEN: ${{ secrets.RAG_EVAL_AUTH_TOKEN }}
 
   # ========== 2. 构建 & 推送 Docker 镜像 ==========
   build:
@@ -262,20 +265,24 @@ jobs:
               exit 1
             fi
 
-            PREVIOUS_IMAGE=$(docker inspect -f '{{.Image}}' "$(docker compose -p wuli-elf ps -q backend)" 2>/dev/null || true)
+            # Compose 插值读取 --env-file（不会读取 env_file），MYSQL_PASSWORD 等变量由此注入
+            COMPOSE="docker compose --env-file deploy/.env.production -p wuli-elf"
+            $COMPOSE config --quiet
+
+            PREVIOUS_IMAGE=$(docker inspect -f '{{.Image}}' "$($COMPOSE ps -q backend)" 2>/dev/null || true)
             export BACKEND_IMAGE="${{ env.IMAGE_NAME }}:${{ github.sha }}"
 
             # 拉取最新镜像
-            docker compose -p wuli-elf pull backend
+            $COMPOSE pull backend
 
             # 确保依赖服务就绪，再重启后端
-            docker compose -p wuli-elf up -d qdrant
-            docker compose -p wuli-elf up -d --no-deps backend
+            $COMPOSE up -d qdrant
+            $COMPOSE up -d --no-deps backend
 
-            # 检查服务健康状态
+            # 检查服务健康状态（首次启动含模型预热，给足 180s）
             echo "等待后端启动..."
             HEALTHY=false
-            for i in $(seq 1 12); do
+            for i in $(seq 1 36); do
               if curl -sf http://localhost:3000/api/ready > /dev/null 2>&1; then
                 echo "✅ 后端启动成功"
                 HEALTHY=true
@@ -286,12 +293,13 @@ jobs:
 
             if [ "$HEALTHY" != "true" ]; then
               echo "❌ 新版本健康检查失败"
-              docker compose -p wuli-elf logs --tail=100 backend || true
-              if [ -n "$PREVIOUS_IMAGE" ]; then
-                echo "回滚到上一镜像 $PREVIOUS_IMAGE"
-                export BACKEND_IMAGE="$PREVIOUS_IMAGE"
-                docker compose -p wuli-elf up -d --no-deps backend
+              $COMPOSE logs --tail=100 backend || true
+              if [ -z "$PREVIOUS_IMAGE" ]; then
+                exit 1
               fi
+              echo "回滚到上一镜像 $PREVIOUS_IMAGE"
+              export BACKEND_IMAGE="$PREVIOUS_IMAGE"
+              $COMPOSE up -d --no-deps backend
               exit 1
             fi
 

@@ -166,15 +166,18 @@ const submitFileUpload = async () => {
     v-if="open"
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
     @click.self="close"
+    @keydown.esc="close"
   >
-    <div class="w-full max-w-xl mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl">
+    <div role="dialog" aria-modal="true" aria-labelledby="add-document-modal-title" class="w-full max-w-xl mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl">
       <div class="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-gray-700">
-        <h3 class="text-base font-bold text-slate-800 dark:text-white">添加文档</h3>
+        <h3 id="add-document-modal-title" class="text-base font-bold text-slate-800 dark:text-white">添加文档</h3>
         <button
+          type="button"
+          aria-label="关闭添加文档弹窗"
           @click="close"
           class="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors"
         >
-          <X :size="16" />
+          <X :size="16" aria-hidden="true" />
         </button>
       </div>
 
@@ -182,6 +185,8 @@ const submitFileUpload = async () => {
       <div class="px-5 pt-4">
         <div class="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-gray-800">
           <button
+            type="button"
+            :aria-pressed="addMode === 'text'"
             @click="addMode = 'text'"
             :class="[
               'flex-1 h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors',
@@ -194,6 +199,8 @@ const submitFileUpload = async () => {
             <span>手动输入</span>
           </button>
           <button
+            type="button"
+            :aria-pressed="addMode === 'file'"
             @click="addMode = 'file'"
             :class="[
               'flex-1 h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors',
@@ -211,8 +218,9 @@ const submitFileUpload = async () => {
       <!-- 手动输入模式 -->
       <div v-if="addMode === 'text'" class="p-5 space-y-3">
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">文档标题</label>
+          <label for="add-doc-title-input" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">文档标题</label>
           <input
+            id="add-doc-title-input"
             v-model="newDoc.title"
             type="text"
             placeholder="例如：数据结构期末复习笔记"
@@ -221,8 +229,9 @@ const submitFileUpload = async () => {
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">一级分类</label>
+          <label for="add-doc-group" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">一级分类</label>
           <select
+            id="add-doc-group"
             v-model="newDocGroup"
             class="w-full h-9 px-3 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
             @change="newDocSubCategory = ''"
@@ -232,8 +241,9 @@ const submitFileUpload = async () => {
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">二级分类</label>
+          <label for="add-doc-sub-category" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">二级分类</label>
           <select
+            id="add-doc-sub-category"
             v-model="newDocSubCategory"
             class="w-full h-9 px-3 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
           >
@@ -243,8 +253,9 @@ const submitFileUpload = async () => {
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">文档内容</label>
+          <label for="add-doc-content" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">文档内容</label>
           <textarea
+            id="add-doc-content"
             v-model="newDoc.content"
             rows="6"
             placeholder="输入文档内容，支持多段落。系统会自动进行切片处理..."
@@ -259,12 +270,18 @@ const submitFileUpload = async () => {
       <!-- 文件上传模式 -->
       <div v-else class="p-5 space-y-3">
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">选择文件</label>
+          <label for="add-doc-file-input" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">选择文件</label>
           <div
+            role="button"
+            tabindex="0"
+            aria-label="选择要上传的文件"
             class="relative border-2 border-dashed border-slate-300 dark:border-gray-600 rounded-lg p-5 text-center hover:border-violet-400 dark:hover:border-violet-500 transition-colors cursor-pointer"
             @click="$refs.fileInput.click()"
+            @keydown.enter.prevent="$refs.fileInput.click()"
+            @keydown.space.prevent="$refs.fileInput.click()"
           >
             <input
+              id="add-doc-file-input"
               ref="fileInput"
               type="file"
               :accept="supportedFileTypes"
@@ -283,18 +300,21 @@ const submitFileUpload = async () => {
                 <p class="text-[10px] text-slate-500">{{ formatFileSize(selectedFile.size) }}</p>
               </div>
               <button
+                type="button"
+                aria-label="移除已选文件"
                 @click.stop="selectedFile = null"
                 class="ml-2 w-5 h-5 rounded-full inline-flex items-center justify-center text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-900/20"
               >
-                <X :size="12" />
+                <X :size="12" aria-hidden="true" />
               </button>
             </div>
           </div>
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">文档标题（可选）</label>
+          <label for="add-doc-file-title" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">文档标题（可选）</label>
           <input
+            id="add-doc-file-title"
             v-model="fileTitle"
             type="text"
             placeholder="留空则使用文件名"
@@ -303,8 +323,9 @@ const submitFileUpload = async () => {
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">一级分类</label>
+          <label for="add-doc-file-group" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">一级分类</label>
           <select
+            id="add-doc-file-group"
             v-model="fileGroup"
             class="w-full h-9 px-3 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
             @change="fileSubCategory = ''"
@@ -314,8 +335,9 @@ const submitFileUpload = async () => {
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">二级分类</label>
+          <label for="add-doc-file-sub-category" class="block text-xs font-medium text-slate-700 dark:text-gray-300 mb-1">二级分类</label>
           <select
+            id="add-doc-file-sub-category"
             v-model="fileSubCategory"
             class="w-full h-9 px-3 text-sm rounded-lg border border-slate-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
           >
@@ -327,6 +349,7 @@ const submitFileUpload = async () => {
 
       <div class="flex items-center justify-end gap-2 px-5 py-4 border-t border-slate-200 dark:border-gray-700">
         <button
+          type="button"
           @click="close"
           class="h-8 px-3 rounded-lg text-xs border border-slate-200 dark:border-gray-700 text-slate-600 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-gray-800 transition-colors"
         >
@@ -334,6 +357,7 @@ const submitFileUpload = async () => {
         </button>
         <button
           v-if="addMode === 'text'"
+          type="button"
           @click="submitDocument"
           class="h-8 px-3 rounded-lg text-xs bg-violet-600 text-white hover:bg-violet-700 transition-colors"
         >
@@ -341,6 +365,7 @@ const submitFileUpload = async () => {
         </button>
         <button
           v-else
+          type="button"
           @click="submitFileUpload"
           :disabled="uploading || !selectedFile"
           class="h-8 px-3 rounded-lg text-xs bg-violet-600 text-white hover:bg-violet-700 transition-colors disabled:opacity-50"

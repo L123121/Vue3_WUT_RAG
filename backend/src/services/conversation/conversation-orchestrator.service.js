@@ -157,7 +157,8 @@ class ConversationOrchestrator {
     // 注入本就到不了模型；改由模型按需调用 search_memory 工具拉取（按需拉取代自动注入）。
     // 用户画像稳定性高且体积小，提取出来作为 Agent 动态后缀的一部分（类比 NanZi LTM 注入）。
     const isAgentRoute = route === "agent" && this.agentService?.enabled === true;
-    const enrichedHistory = !isAgentRoute && memoryContext
+    const memoryInjected = !isAgentRoute && Boolean(memoryContext);
+    const enrichedHistory = memoryInjected
       ? this._withMemoryHistory(safeHistory, memoryContext)
       : safeHistory;
     return {
@@ -165,6 +166,7 @@ class ConversationOrchestrator {
       route,
       history: enrichedHistory,
       memoryContext,
+      memoryInjected,
       profileContext: isAgentRoute ? this._extractProfileSection(memoryContext) : "",
     };
   }
@@ -332,7 +334,7 @@ class ConversationOrchestrator {
         const stream = this.aiService.getCompletionStream(message, [
           { role: "system", content: systemPrompt },
           ...prepared.history,
-        ], { signal: context.signal });
+        ], { signal: context.signal, ...(context.traceId ? { traceId: context.traceId } : {}) });
         for await (const chunk of stream) {
           if (chunk.done) {
             // token 用量随收尾下发（此前丢弃，纯 chat 路由的用量从未到达前端）
@@ -391,7 +393,12 @@ class ConversationOrchestrator {
         }
       }
 
-      for await (const event of this.ragService.chatStream(message, this._withMemoryHistory(prepared.history, prepared.memoryContext), context)) {
+      // 正常 RAG 路由在 _prepare 已注入记忆，不能再包一层（重复 system 记忆块浪费 token）；
+      // 仅 Agent 路由降级到 RAG 时 history 未含记忆，需要补注入
+      const ragHistory = prepared.memoryInjected
+        ? prepared.history
+        : this._withMemoryHistory(prepared.history, prepared.memoryContext);
+      for await (const event of this.ragService.chatStream(message, ragHistory, context)) {
         if (event.type === "content" && !event.done) fullReply += event.content || "";
         yield event.type === "trace" ? { ...event, channel: event.channel || "rag" } : event;
       }

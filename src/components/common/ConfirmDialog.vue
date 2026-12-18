@@ -1,7 +1,8 @@
 <script setup>
+import { ref, watch, nextTick } from 'vue';
 import { AlertTriangle } from 'lucide-vue-next';
 
-defineProps({
+const props = defineProps({
   show: Boolean,
   title: { type: String, default: '确认操作' },
   message: { type: String, default: '确定要执行此操作吗？' },
@@ -11,6 +12,19 @@ defineProps({
 });
 
 const emit = defineEmits(['confirm', 'cancel']);
+const dialogRef = ref(null);
+let previouslyFocused = null;
+
+watch(() => props.show, async (visible) => {
+  if (visible) {
+    previouslyFocused = typeof document !== 'undefined' ? document.activeElement : null;
+    await nextTick();
+    dialogRef.value?.focus();
+  } else if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+    previouslyFocused.focus();
+    previouslyFocused = null;
+  }
+});
 </script>
 
 <template>
@@ -21,7 +35,16 @@ const emit = defineEmits(['confirm', 'cancel']);
         class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm"
         @click.self="emit('cancel')"
       >
-        <div class="w-[90%] max-w-sm bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-slate-200 dark:border-gray-700 p-4 transform transition-all">
+        <div
+          ref="dialogRef"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-dialog-title"
+          aria-describedby="confirm-dialog-message"
+          tabindex="-1"
+          class="w-[90%] max-w-sm bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-slate-200 dark:border-gray-700 p-4 transform transition-all outline-none"
+          @keydown.esc="emit('cancel')"
+        >
           <div class="flex items-center gap-3 mb-3">
             <div
               :class="[
@@ -33,23 +56,26 @@ const emit = defineEmits(['confirm', 'cancel']);
             >
               <AlertTriangle
                 :size="20"
+                aria-hidden="true"
                 :class="danger ? 'text-red-600 dark:text-red-400' : 'text-wut-600 dark:text-wut-400'"
               />
             </div>
             <div class="min-w-0">
-              <h3 class="text-sm font-bold text-slate-800 dark:text-white">{{ title }}</h3>
-              <p class="text-xs text-slate-500 dark:text-gray-400 truncate">{{ message }}</p>
+              <h3 id="confirm-dialog-title" class="text-sm font-bold text-slate-800 dark:text-white">{{ title }}</h3>
+              <p id="confirm-dialog-message" class="text-xs text-slate-500 dark:text-gray-400 truncate">{{ message }}</p>
             </div>
           </div>
 
           <div class="flex justify-end gap-2 mt-4">
             <button
+              type="button"
               @click="emit('cancel')"
               class="px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors"
             >
               {{ cancelText }}
             </button>
             <button
+              type="button"
               @click="emit('confirm')"
               :class="[
                 'px-3 py-1.5 rounded-lg text-xs text-white transition-colors',

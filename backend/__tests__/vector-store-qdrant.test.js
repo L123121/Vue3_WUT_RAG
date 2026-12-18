@@ -10,6 +10,7 @@ function makeFakeClient() {
   let pointCount = 0; // 模拟 Qdrant 服务端计数：upsert 增加、delete 减少
   return {
     collectionExists: vi.fn().mockResolvedValue({ exists: true }),
+    getCollection: vi.fn().mockResolvedValue({ config: { params: { vectors: { dense: { size: 512 } } } } }),
     createCollection: vi.fn().mockResolvedValue({}),
     createPayloadIndex: vi.fn().mockResolvedValue({}),
     updateCollection: vi.fn().mockResolvedValue({}),
@@ -18,6 +19,7 @@ function makeFakeClient() {
       return { status: 'completed' };
     }),
     query: vi.fn().mockResolvedValue({ points: [] }),
+    retrieve: vi.fn().mockResolvedValue([]),
     count: vi.fn().mockImplementation(() => ({ count: pointCount })),
     delete: vi.fn().mockImplementation(() => {
       pointCount = 0; // 简化：删除后计数清零
@@ -62,6 +64,23 @@ describe('QdrantVectorStore', () => {
     expect(store._ready).toBe(true);
   });
 
+  it('已有 collection 维度与 EMBEDDING_DIMENSIONS 不一致时标记不健康且不自动重连', async () => {
+    process.env.EMBEDDING_DIMENSIONS = '1024';
+    try {
+      const Cls = getQdrantStore();
+      const client = makeFakeClient();
+      client.getCollection.mockResolvedValue({ config: { params: { vectors: { dense: { size: 512 } } } } });
+      vi.spyOn(Cls.prototype, '_createClient').mockReturnValue(client);
+      const s = new Cls();
+      await waitReady(s);
+      expect(s._dimensionMismatch).toMatchObject({ expected: 1024, actual: 512 });
+      expect(s._reconnectTimer).toBeNull();
+      expect(s.getHealth()).toMatchObject({ status: 'unavailable', reason: 'dense_dimension_mismatch' });
+    } finally {
+      process.env.EMBEDDING_DIMENSIONS = '512';
+    }
+  });
+
   it('collection 不存在时自动创建（dense 512d + sparse）', async () => {
     fakeClient.collectionExists.mockResolvedValue({ exists: false });
     const s = new QdrantVectorStore();
@@ -72,6 +91,26 @@ describe('QdrantVectorStore', () => {
     expect(schema.vectors.dense.size).toBe(512);
     expect(schema.vectors.dense.distance).toBe('Cosine');
     expect(schema.sparse_vectors.sparse).toBeDefined();
+  });
+
+  it('EMBEDDING_DIMENSIONS=1024 时创建 1024 维 collection', async () => {
+    process.env.EMBEDDING_DIMENSIONS = '1024';
+    process.env.QDRANT_COLLECTION = 'wuli_elf_chunks_bge_m3';
+    try {
+      const Cls = getQdrantStore();
+      const client = makeFakeClient();
+      client.collectionExists.mockResolvedValue({ exists: false });
+      vi.spyOn(Cls.prototype, '_createClient').mockReturnValue(client);
+      const s = new Cls();
+      await waitReady(s);
+
+      const [name, schema] = client.createCollection.mock.calls[0];
+      expect(name).toBe('wuli_elf_chunks_bge_m3');
+      expect(schema.vectors.dense.size).toBe(1024);
+    } finally {
+      process.env.EMBEDDING_DIMENSIONS = '512';
+      process.env.QDRANT_COLLECTION = 'wuli_elf_chunks';
+    }
   });
 
   it('addChunks 将 dense + sparse 与 payload 写入 Qdrant', async () => {
@@ -108,6 +147,121 @@ describe('QdrantVectorStore', () => {
       chunkIndex: 0,
     });
     expect(await store.count()).toBe(2);
+  });
+
+  it('同一父段落的多个子块只存一份 parentText（payload 瘦身）', async () => {
+    const longParentText = '这是一段很长的父段落正文。'.repeat(20);
+    await store.addChunks(
+      ['doc-p_sent_0', 'doc-p_sent_1', 'doc-p_sent_2', 'doc-q_sent_0'],
+      [
+        { dense: [1, 0, 0], sparse: {} },
+        { dense: [1, 0, 0], sparse: {} },
+        { dense: [1, 0, 0], sparse: {} },
+        { dense: [1, 0, 0], sparse: {} },
+      ],
+      ['子句0', '子句1', '子句2', '另一段子句'],
+      [
+        { docId: 'doc-p', parentId: 'doc-p_para_0', parentIdx: 0, parentText: longParentText, chunkIndex: 0 },
+        { docId: 'doc-p', parentId: 'doc-p_para_0', parentIdx: 0, parentText: longParentText, chunkIndex: 1 },
+        { docId: 'doc-p', parentId: 'doc-p_para_0', parentIdx: 0, parentText: longParentText, chunkIndex: 2 },
+        { docId: 'doc-p', parentId: 'doc-p_para_1', parentIdx: 1, parentText: '第二段', chunkIndex: 3 },
+      ],
+    );
+
+    const [, { points }] = fakeClient.upsert.mock.calls[0];
+    // 父段 0 的 3 个子块只有首块携带 parentText，其余为空并指向首块 pointId
+    const parent0 = points.filter((p) => p.payload.parentId === 'doc-p_para_0');
+    expect(parent0).toHaveLength(3);
+    expect(parent0[0].payload.parentText).toBe(longParentText);
+    expect(parent0[1].payload.parentText).toBe('');
+    expect(parent0[2].payload.parentText).toBe('');
+    expect(parent0[1].payload.parentPointId).toBe(parent0[0].id);
+    expect(parent0[2].payload.parentPointId).toBe(parent0[0].id);
+    // 另一个父段是它自己的首块，各自保留正文
+    const parent1 = points.filter((p) => p.payload.parentId === 'doc-p_para_1');
+    expect(parent1[0].payload.parentText).toBe('第二段');
+    expect(parent1[0].payload.parentPointId).toBe(parent1[0].id);
+    const payloadTextCount = points.filter((p) => p.payload.parentText === longParentText).length;
+    expect(payloadTextCount).toBe(1);
+  });
+
+  it('QDRANT_PARENT_TEXT_DEDUP=false 时回退每块冗余存 parentText', async () => {
+    process.env.QDRANT_PARENT_TEXT_DEDUP = 'false';
+    try {
+      const Cls = getQdrantStore();
+      const client = makeFakeClient();
+      vi.spyOn(Cls.prototype, '_createClient').mockReturnValue(client);
+      const raw = new Cls();
+      await waitReady(raw);
+
+      await raw.addChunks(
+        ['doc-r_sent_0', 'doc-r_sent_1'],
+        [{ dense: [1, 0, 0], sparse: {} }, { dense: [1, 0, 0], sparse: {} }],
+        ['a', 'b'],
+        [
+          { docId: 'doc-r', parentId: 'doc-r_para_0', parentText: '父段落', chunkIndex: 0 },
+          { docId: 'doc-r', parentId: 'doc-r_para_0', parentText: '父段落', chunkIndex: 1 },
+        ],
+      );
+      const [, { points }] = client.upsert.mock.calls[0];
+      expect(points[0].payload.parentText).toBe('父段落');
+      expect(points[1].payload.parentText).toBe('父段落');
+      expect(points[0].payload.parentPointId).toBeUndefined();
+    } finally {
+      delete process.env.QDRANT_PARENT_TEXT_DEDUP;
+    }
+  });
+
+  it('search 命中非首子块时按 parentPointId 批量回填 parentText', async () => {
+    fakeClient.query
+      .mockResolvedValueOnce({
+        points: [
+          {
+            id: 111,
+            score: 0.9,
+            payload: {
+              id: 'doc-p_sent_1', docId: 'doc-p', parentId: 'doc-p_para_0',
+              parentText: '', parentPointId: 999, title: '文档P', category: '教务', chunkIndex: 1, text: '子句1',
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ points: [] });
+    fakeClient.retrieve.mockResolvedValueOnce([
+      { id: 999, payload: { parentText: '完整父段落正文' } },
+    ]);
+
+    const result = await store.search({ dense: [1, 0, 0], sparse: {} }, 10);
+
+    expect(fakeClient.retrieve).toHaveBeenCalledWith('wuli_elf_chunks', {
+      ids: [999],
+      with_payload: ['parentText'],
+      with_vector: false,
+    });
+    expect(result[0].parentText).toBe('完整父段落正文');
+  });
+
+  it('parentText 回填失败时不阻断检索', async () => {
+    fakeClient.query
+      .mockResolvedValueOnce({
+        points: [
+          {
+            id: 111,
+            score: 0.9,
+            payload: {
+              id: 'doc-p_sent_1', docId: 'doc-p', parentId: 'doc-p_para_0',
+              parentText: '', parentPointId: 999, title: '文档P', category: '教务', chunkIndex: 1, text: '子句1',
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ points: [] });
+    fakeClient.retrieve.mockRejectedValueOnce(new Error('qdrant timeout'));
+
+    const result = await store.search({ dense: [1, 0, 0], sparse: {} }, 10);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].parentText).toBe('');
   });
 
   it('search 融合 dense+sparse：通道内归一化后 0.6·dense + 0.4·sparse', async () => {

@@ -47,7 +47,7 @@ describe('EmbeddingService', () => {
       const result = await service.embedHybrid('校历');
 
       expect(service.model).toBe('Xenova/bge-small-zh-v1.5');
-      expect(service._callApiBatch).toBeUndefined();
+      expect(service.isRemote).toBe(false);
       // 文档侧走 doc 模式：不加查询指令前缀
       expect(service._localHybridEmbed).toHaveBeenCalledWith('校历', { queryMode: false });
       expect(result.model).toBe('BGE-small-zh:local-onnx');
@@ -279,5 +279,80 @@ describe('稀疏通道 BM25（idf + 长度归一化）', () => {
     expect(restored.avgLen).toBeCloseTo(stats.avgLen, 6);
     const key = [...svc._tokenize('缓考').keys()][0];
     expect(restored.idf(key)).toBeCloseTo(stats.idf(key), 10);
+  });
+});
+
+describe('远程 OpenAI-compatible Embedding', () => {
+  const envKeys = ['EMBEDDING_PROVIDER', 'EMBEDDING_MODEL', 'EMBEDDING_BASE_URL', 'EMBEDDING_API_KEY', 'EMBEDDING_DIMENSIONS'];
+  let previous;
+
+  beforeEach(() => {
+    previous = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+    Object.assign(process.env, {
+      EMBEDDING_PROVIDER: 'remote',
+      EMBEDDING_MODEL: 'bge-m3',
+      EMBEDDING_BASE_URL: 'https://embedding.example.com/v1',
+      EMBEDDING_API_KEY: 'test-key',
+      EMBEDDING_DIMENSIONS: '1024',
+    });
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  });
+
+  function responseWith(vectors, { reverse = false } = {}) {
+    const data = vectors.map((embedding, index) => ({ index, embedding }));
+    if (reverse) data.reverse();
+    return {
+      ok: true,
+      json: vi.fn().mockResolvedValue({ data }),
+    };
+  }
+
+  it('查询走 /embeddings，使用原始文本并返回 1024 维混合向量', async () => {
+    const vector = new Array(1024).fill(0.01);
+    const fetchMock = vi.fn().mockResolvedValue(responseWith([vector]));
+    const { EmbeddingService } = getEmbeddingModule();
+    const service = new EmbeddingService({ fetch: fetchMock });
+
+    const result = await service.embedQuery('图书馆几点开门');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://embedding.example.com/v1/embeddings');
+    expect(JSON.parse(options.body)).toEqual({ model: 'bge-m3', input: ['图书馆几点开门'], encoding_format: 'float' });
+    expect(options.headers.Authorization).toBe('Bearer test-key');
+    expect(result.dense).toHaveLength(1024);
+    expect(result).toMatchObject({ model: 'bge-m3', provider: 'remote', dimensions: 1024, degraded: false });
+    expect(Object.keys(result.sparse).length).toBeGreaterThan(0);
+  });
+
+  it('批量响应乱序时按 index 还原，缓存命中不重复请求', async () => {
+    const first = new Array(1024).fill(0.1);
+    const second = new Array(1024).fill(0.2);
+    const fetchMock = vi.fn().mockResolvedValue(responseWith([first, second], { reverse: true }));
+    const { EmbeddingService } = getEmbeddingModule();
+    const service = new EmbeddingService({ fetch: fetchMock });
+
+    const results = await service.embedBatch(['文本A', '文本B']);
+    expect(results[0].dense).toBe(first);
+    expect(results[1].dense).toBe(second);
+
+    await service.embedBatch(['文本A', '文本B']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('维度不匹配时显式失败，不降级成 512 维 n-gram', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(responseWith([[0.1, 0.2]]));
+    const { EmbeddingService } = getEmbeddingModule();
+    const service = new EmbeddingService({ fetch: fetchMock });
+    const fallback = vi.spyOn(service, '_fallbackDense');
+
+    await expect(service.embedHybrid('测试文本')).rejects.toThrow('期望 1024，实际 2');
+    expect(fallback).not.toHaveBeenCalled();
   });
 });

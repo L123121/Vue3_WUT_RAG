@@ -67,9 +67,13 @@ async function retrieveCandidates(svc, query, options = {}) {
   const explicitCategory = options.category || null;
   const autoCategory = !explicitCategory ? svc._inferDocCategory(query) : null;
   const effectiveCategory = explicitCategory || autoCategory || null;
+  // 语义缓存作用域：topK / 类别过滤 / 查询变体不同不可互换候选池
+  const semanticScope = { topK: searchTopK, category: effectiveCategory || null, variant: queryVariant };
 
   const trace = {
-    mode: 'bge-small-zh-qdrant-hybrid',
+    mode: config.embedding.provider === 'remote'
+      ? `${config.embedding.model}-qdrant-hybrid`
+      : 'bge-small-zh-qdrant-hybrid',
     category: effectiveCategory,
     autoCategory,
     topK: {
@@ -103,7 +107,7 @@ async function retrieveCandidates(svc, query, options = {}) {
       model: queryEmbedding?.model || null,
       // BGE-zh v1.5 是非对称检索模型：查询侧走 embedQuery（带指令前缀），文档侧不加。
       // 记进 trace，A/B 对比前缀收益时可直接确认该次检索走的是哪条路径。
-      queryInstruction: svc.embeddingService.queryInstructionEnabled === true,
+      queryInstruction: config.embedding.provider !== 'remote' && svc.embeddingService.queryInstructionEnabled === true,
     };
     metrics.recordLatency('embedding', trace.embedding.latency);
     svc._recordTraceStage(tracer, 'embedding', embeddingStart, true, {
@@ -114,9 +118,11 @@ async function retrieveCandidates(svc, query, options = {}) {
     });
 
     // 语义缓存：精确缓存 miss 后按查询向量找近义问题，直接复用其检索候选池。
-    // 候选池只是 reranker 的召回池（reranker 仍按原问题打分），共享不影响精度
+    // 候选池只是 reranker 的召回池（reranker 仍按原问题打分），共享不影响精度。
+    // scope 区分 topK / 类别过滤 / 查询变体：不同调用方（topK=25/50、HyDE/子查询）
+    // 的候选池不可互换，否则会拿到截断长度或过滤口径错误的候选集
     if (semanticCacheEnabled && canCache && queryEmbedding?.dense) {
-      const hit = semanticCache.lookup(queryEmbedding.dense, { corpusVersion });
+      const hit = semanticCache.lookup(queryEmbedding.dense, { corpusVersion, scope: semanticScope });
       if (hit) {
         trace.semanticCache = { hit: true, matchedQuery: hit.query, similarity: hit.similarity };
         trace.fused = {
@@ -208,9 +214,9 @@ async function retrieveCandidates(svc, query, options = {}) {
       trace: { ...trace },
       rewrittenQuery: trace?.rewrittenQuery || null,
     });
-    // 语义缓存写入：同一份候选池供近义问题复用
+    // 语义缓存写入：同一份候选池供同作用域的近义问题复用
     if (semanticCacheEnabled && queryEmbedding?.dense) {
-      semanticCache.store(query, queryEmbedding.dense, { candidates, corpusVersion });
+      semanticCache.store(query, queryEmbedding.dense, { candidates, corpusVersion }, { scope: semanticScope });
     }
   }
 
@@ -366,6 +372,7 @@ function fuseRetrievalResults(svc, vectorResults = [], keywordResults = [], limi
  */
 async function dualRetrieve(svc, message, history, options = {}) {
   const tracer = options.tracer || null;
+  const signal = options.signal || null;
 
   // 原问题检索与改写同时启动；改写只负责扩大召回池，不阻塞原问题检索。
   // 立即观察原问题检索的拒绝，避免等待改写期间产生未处理 rejection。
@@ -374,106 +381,104 @@ async function dualRetrieve(svc, message, history, options = {}) {
   const rewriteJob = queryRewrite.shouldRewriteQuery(message, history) ? (async () => {
     const rewriteStart = Date.now();
     try {
-      const rewrittenQuery = await queryRewrite.rewriteQuery(message, history, svc.aiService);
+      const rewrittenQuery = await queryRewrite.rewriteQuery(message, history, svc.aiService, options);
       svc._recordTraceStage(tracer, 'query_rewrite', rewriteStart, true, {
         changed: !!rewrittenQuery,
       });
       return rewrittenQuery;
     } catch (err) {
+      if (err.name === 'AbortError' || signal?.aborted) throw err;
       svc._recordTraceStage(tracer, 'query_rewrite', rewriteStart, false, {}, err);
       return null;
     }
   })() : Promise.resolve(null);
 
-  // 2) 跨文档问题分解：对比/列举类问题拆实体级子查询（零 LLM 成本）
+  // 2) 跨文档问题分解：对比/列举类问题拆实体级子查询（零 LLM 成本）。
+  // 子查询检索不依赖改写结果，立刻并行启动，不再等 rewrite/HyDE 的 LLM 调用。
   let decompose = { subQueries: [], type: null };
   if (svc.queryDecomposeEnabled && !options.disableDecompose) {
     decompose = decomposeQuery(message, svc.queryDecomposeMax);
+  }
+  // 每个变体检索单独捕获错误为 outcome，避免原问题先失败时留下未处理 rejection
+  const startVariantJob = (variant) => ({
+    variant,
+    job: Promise.resolve()
+      .then(() => svc.retrieveCandidates(variant.query, { ...options, queryVariant: variant.queryVariant }))
+      .then(result => ({ ok: true, result }), error => ({ ok: false, error })),
+  });
+  const subJobs = [];
+  const subSeen = new Set([String(message).trim().toLowerCase()]);
+  for (let i = 0; i < decompose.subQueries.length; i++) {
+    const sub = decompose.subQueries[i];
+    const key = String(sub).trim().toLowerCase();
+    if (subSeen.has(key)) continue;
+    subSeen.add(key);
+    subJobs.push(startVariantJob({ query: sub, queryVariant: `sub:${i}:${decompose.type}` }));
   }
 
   // 2.5) 查询翻译（默认关闭，灰度开启）：HyDE 假设文档 / Step-Back 上位问题。
   // 与改写/分解同一设计——只扩大召回池，reranker 仍按用户原始问题打分，
   // 因此假设文档内容不准确/上位问题偏移都不会影响精度
-  let hydeDocument = null;
-  let stepBackQuery = null;
-  const translateJobs = [];
-  if (svc.hydeEnabled && !options.disableHyde) {
-    const hydeStart = Date.now();
-    translateJobs.push(
-      queryRewrite.generateHydeDocument(message, svc.aiService)
-        .then(doc => {
-          hydeDocument = doc;
-          svc._recordTraceStage(tracer, 'hyde', hydeStart, true, { generated: !!doc });
-        })
-        .catch(err => svc._recordTraceStage(tracer, 'hyde', hydeStart, false, {}, err))
-    );
-  }
-  if (svc.stepBackEnabled && !options.disableStepBack) {
-    const stepBackStart = Date.now();
-    translateJobs.push(
-      queryRewrite.generateStepBackQuery(message, svc.aiService)
-        .then(q => {
-          stepBackQuery = q;
-          svc._recordTraceStage(tracer, 'step_back', stepBackStart, true, { changed: !!q });
-        })
-        .catch(err => svc._recordTraceStage(tracer, 'step_back', stepBackStart, false, {}, err))
-    );
-  }
-  const [originalOutcome, rewrittenQuery] = await Promise.all([
+  const runTranslate = async (stage, startAt, generate) => {
+    try {
+      const value = await generate();
+      svc._recordTraceStage(tracer, stage, startAt, true, stage === 'hyde' ? { generated: !!value } : { changed: !!value });
+      return value;
+    } catch (err) {
+      if (err.name === 'AbortError' || signal?.aborted) throw err;
+      svc._recordTraceStage(tracer, stage, startAt, false, {}, err);
+      return null;
+    }
+  };
+  const hydeStart = Date.now();
+  const hydeJob = (svc.hydeEnabled && !options.disableHyde)
+    ? runTranslate('hyde', hydeStart, () => queryRewrite.generateHydeDocument(message, svc.aiService, options))
+    : Promise.resolve(null);
+  const stepBackStart = Date.now();
+  const stepBackJob = (svc.stepBackEnabled && !options.disableStepBack)
+    ? runTranslate('step_back', stepBackStart, () => queryRewrite.generateStepBackQuery(message, svc.aiService, options))
+    : Promise.resolve(null);
+
+  const [originalOutcome, rewrittenQuery, hydeDocument, stepBackQuery] = await Promise.all([
     originalJob,
-    rewriteJob.then(async (rewritten) => {
-      if (translateJobs.length > 0) await Promise.all(translateJobs);
-      return rewritten;
-    }),
+    rewriteJob,
+    hydeJob,
+    stepBackJob,
   ]);
   if (originalOutcome.error) throw originalOutcome.error;
   const originalResult = originalOutcome.result;
 
-  // 3) 组装检索变体并去重（规范化文本相同视为同一变体）
-  const seenVariants = new Set([String(message).trim().toLowerCase()]);
-  const variants = [{ query: message, queryVariant: 'original' }];
-  if (rewrittenQuery) {
-    const key = String(rewrittenQuery).trim().toLowerCase();
-    if (!seenVariants.has(key)) {
-      seenVariants.add(key);
-      variants.push({ query: rewrittenQuery, queryVariant: 'rewritten' });
-    }
-  }
-  if (hydeDocument) {
-    const key = String(hydeDocument).trim().toLowerCase();
-    if (!seenVariants.has(key)) {
-      seenVariants.add(key);
-      variants.push({ query: hydeDocument, queryVariant: 'hyde' });
-    }
-  }
-  if (stepBackQuery) {
-    const key = String(stepBackQuery).trim().toLowerCase();
-    if (!seenVariants.has(key)) {
-      seenVariants.add(key);
-      variants.push({ query: stepBackQuery, queryVariant: 'step_back' });
-    }
-  }
-  for (let i = 0; i < decompose.subQueries.length; i++) {
-    const sub = decompose.subQueries[i];
-    const key = String(sub).trim().toLowerCase();
-    if (seenVariants.has(key)) continue;
-    seenVariants.add(key);
-    variants.push({ query: sub, queryVariant: `sub:${i}:${decompose.type}` });
-  }
+  // 3) 改写/翻译结果加入检索变体；顺序保持 改写→HyDE→StepBack→子查询（影响同分合并的先后）
+  const preferredJobs = [];
+  const preferredSeen = new Set([String(message).trim().toLowerCase()]);
+  const addPreferred = (query, queryVariant) => {
+    const key = String(query).trim().toLowerCase();
+    if (!key || preferredSeen.has(key)) return;
+    preferredSeen.add(key);
+    preferredJobs.push(startVariantJob({ query, queryVariant }));
+  };
+  if (rewrittenQuery) addPreferred(rewrittenQuery, 'rewritten');
+  if (hydeDocument) addPreferred(hydeDocument, 'hyde');
+  if (stepBackQuery) addPreferred(stepBackQuery, 'step_back');
+  const extraJobs = [
+    ...preferredJobs,
+    ...subJobs.filter(({ variant }) => !preferredSeen.has(String(variant.query).trim().toLowerCase())),
+  ];
 
   const chunkKey = (c) => c.id || `${c.docId}:${c.chunkIndex}`;
 
   // 单变体：不需要改写也无子查询，保持原单路路径零额外开销
-  if (variants.length === 1) {
+  if (extraJobs.length === 0) {
     return { candidates: originalResult.candidates, trace: originalResult.trace, rewrittenQuery: null };
   }
 
-  // 原问题已完成，其余变体并行检索，保持合并顺序和 trace 语义不变。
-  const extraResults = await Promise.all(
-    variants.slice(1).map(v => svc.retrieveCandidates(v.query, { ...options, queryVariant: v.queryVariant })),
-  );
-  const rewrittenResult = extraResults.find(r => r.trace?.queryVariant === 'rewritten') ||
-    extraResults.find((_, i) => variants[i + 1].queryVariant === 'rewritten') || null;
+  // 其余变体并行检索，保持合并顺序和 trace 语义不变。
+  const extraOutcomes = await Promise.all(extraJobs.map(job => job.job));
+  const failed = extraOutcomes.find(outcome => !outcome.ok);
+  if (failed) throw failed.error;
+  const extraResults = extraOutcomes.map(outcome => outcome.result);
+  const rewrittenResult = extraOutcomes.find((outcome, i) => extraJobs[i].variant.queryVariant === 'rewritten')
+    ?.result || null;
 
   // 改写结果异常检测：如果改写后的检索结果显著少于原文（比例 < 0.3），
   // 说明改写可能偏了，此时以原文结果为主，仅补充改写结果中不重叠的高分项

@@ -241,7 +241,7 @@ class MemoryService {
 
     try {
       // 后台增强任务豁免主流程成本预算（失败回退正则提取）
-      const result = await costBudget.runWithoutBudget(() => aiService.getCompletion(prompt, [], { timeout: 8000, retries: 0 }));
+      const result = await costBudget.runWithoutBudget(() => aiService.getCompletion(prompt, [], { timeout: 8000, retries: 0, queue: 'background' }));
       const items = parseJsonArray(result.content);
       if (items === null) {
         logEvent('warn', 'memory_llm_extract_parse_failed_regex_fallback', { message: 'LLM 记忆提取输出解析失败，回退正则提取' });

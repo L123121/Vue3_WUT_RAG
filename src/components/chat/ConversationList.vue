@@ -188,13 +188,19 @@ const getPreview = (conv) => {
 <template>
   <div class="h-full min-h-0 flex flex-col">
     <div
+      role="button"
+      tabindex="0"
+      :aria-expanded="isExpanded"
       class="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-slate-50 dark:hover:bg-gray-800 rounded-lg transition-colors"
       @click="toggleExpanded"
+      @keydown.enter.prevent="toggleExpanded"
+      @keydown.space.prevent="toggleExpanded"
     >
       <div class="flex items-center gap-2">
         <component
           :is="isExpanded ? ChevronDown : ChevronRight"
           :size="14"
+          aria-hidden="true"
           class="text-slate-400 dark:text-slate-500"
         />
         <span class="text-xs font-bold text-slate-400 dark:text-slate-600 uppercase tracking-wider">
@@ -205,11 +211,13 @@ const getPreview = (conv) => {
         </span>
       </div>
       <button
+        type="button"
         @click.stop="handleCreate"
         class="p-1.5 text-slate-400 hover:text-wut-600 dark:hover:text-wut-400 hover:bg-wut-50 dark:hover:bg-wut-900/20 rounded-lg transition-all duration-200"
         :title="labels.create"
+        :aria-label="labels.create"
       >
-        <Plus :size="14" />
+        <Plus :size="14" aria-hidden="true" />
       </button>
     </div>
 
@@ -219,18 +227,22 @@ const getPreview = (conv) => {
     >
       <div class="pb-1 shrink-0">
         <div class="relative">
-          <Search :size="13" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+          <Search :size="13" aria-hidden="true" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
           <input
             v-model="searchQuery"
+            type="search"
+            aria-label="搜索会话标题或消息内容"
             class="w-full h-8 pl-8 pr-8 text-xs rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             :placeholder="labels.searchPlaceholder"
           />
           <button
             v-if="searchQuery"
+            type="button"
+            aria-label="清空搜索"
             @click="searchQuery = ''"
             class="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-gray-300"
           >
-            <X :size="12" />
+            <X :size="12" aria-hidden="true" />
           </button>
         </div>
         <p v-if="normalizedQuery" class="mt-1 text-[10px] text-slate-400 dark:text-slate-500 px-1">
@@ -240,12 +252,19 @@ const getPreview = (conv) => {
 
       <!-- 会话列表（普通滚动容器，移除虚拟滚动依赖） -->
       <div
+        tabindex="0"
+        aria-label="会话列表"
         class="flex-1 min-h-0 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-gray-700 scrollbar-track-transparent space-y-1.5"
       >
         <div
           v-for="conv in visibleConversations"
           :key="conv.id"
+          role="button"
+          tabindex="0"
+          :aria-current="convStore.currentConversationId === conv.id ? 'true' : undefined"
           @click="handleSwitch(conv.id)"
+          @keydown.enter.prevent="handleSwitch(conv.id)"
+          @keydown.space.prevent="handleSwitch(conv.id)"
           :class="[
             'group relative flex flex-col px-3.5 py-3 rounded-xl cursor-pointer transition-all duration-200',
             convStore.currentConversationId === conv.id
@@ -256,23 +275,28 @@ const getPreview = (conv) => {
           <div v-if="editingId === conv.id" class="flex items-center gap-2">
             <input
               v-model="editingTitle"
+              :aria-label="`编辑会话标题：${conv.title}`"
               @click.stop
-              @keyup.enter="saveEdit"
-              @keyup.escape="cancelEdit"
+              @keydown.enter.stop.prevent="saveEdit"
+              @keydown.esc.stop.prevent="cancelEdit"
               class="flex-1 px-2 py-1 text-sm bg-white dark:bg-gray-700 border border-slate-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
               autofocus
             />
             <button
+              type="button"
+              aria-label="保存标题"
               @click.stop="saveEdit"
               class="p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/20 rounded"
             >
-              <Check :size="14" />
+              <Check :size="14" aria-hidden="true" />
             </button>
             <button
+              type="button"
+              aria-label="取消编辑"
               @click.stop="cancelEdit"
               class="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded"
             >
-              <X :size="14" />
+              <X :size="14" aria-hidden="true" />
             </button>
           </div>
 
@@ -280,6 +304,7 @@ const getPreview = (conv) => {
             <div class="flex items-center gap-2">
               <MessageSquare
                 :size="14"
+                aria-hidden="true"
                 :class="[
                   convStore.currentConversationId === conv.id
                     ? 'text-wut-600 dark:text-wut-400'
@@ -297,20 +322,24 @@ const getPreview = (conv) => {
                 {{ conv.title }}
               </span>
 
-              <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity touch-device:opacity-100">
+              <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity touch-device:opacity-100">
                 <button
+                  type="button"
                   @click.stop="startEdit(conv)"
                   class="p-1 text-slate-400 hover:text-wut-600 dark:hover:text-wut-400 hover:bg-wut-50 dark:hover:bg-wut-900/20 rounded transition-colors"
                   :title="labels.edit"
+                  :aria-label="`编辑会话：${conv.title}`"
                 >
-                  <Edit3 :size="12" />
+                  <Edit3 :size="12" aria-hidden="true" />
                 </button>
                 <button
+                  type="button"
                   @click.stop="openDeleteConfirm(conv, $event)"
                   class="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
                   :title="labels.remove"
+                  :aria-label="`删除会话：${conv.title}`"
                 >
-                  <Trash2 :size="12" />
+                  <Trash2 :size="12" aria-hidden="true" />
                 </button>
               </div>
             </div>

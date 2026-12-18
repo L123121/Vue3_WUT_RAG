@@ -194,9 +194,10 @@ function clearTerminal() {
           <span v-else-if="evalProgress === 100 && logs.length > 0" class="text-[10px] font-mono text-emerald-400">COMPLETED</span>
         </div>
         <div class="flex items-center gap-1.5">
-          <input v-model="datasetVersion" :disabled="isRunningEval" class="w-28 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] text-slate-200 outline-none" placeholder="数据集版本" title="数据集版本" />
-          <input v-model="promptVersion" :disabled="isRunningEval" class="w-28 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] text-slate-200 outline-none" placeholder="Prompt 版本" title="Prompt 版本" />
+          <input v-model="datasetVersion" aria-label="数据集版本" :disabled="isRunningEval" class="w-28 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] text-slate-200 outline-none focus:ring-2 focus:ring-wut-500" placeholder="数据集版本" title="数据集版本" />
+          <input v-model="promptVersion" aria-label="Prompt 版本" :disabled="isRunningEval" class="w-28 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] text-slate-200 outline-none focus:ring-2 focus:ring-wut-500" placeholder="Prompt 版本" title="Prompt 版本" />
           <button
+            type="button"
             @click="clearTerminal"
             :disabled="isRunningEval || logs.length === 0"
             class="px-2 py-1 text-[10px] font-mono text-slate-400 hover:text-slate-200 disabled:opacity-30 disabled:cursor-not-allowed transition rounded hover:bg-slate-800"
@@ -205,6 +206,7 @@ function clearTerminal() {
             CLEAR
           </button>
           <button
+            type="button"
             @click="startSseEval"
             :disabled="isRunningEval"
             class="px-2.5 py-1 bg-wut-600 hover:bg-wut-500 text-white rounded text-xs font-semibold disabled:bg-slate-800 disabled:text-slate-600 transition"

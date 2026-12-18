@@ -517,6 +517,7 @@ class AgentService {
           messages: repairMessages,
           tools: [],
           signal: options.signal,
+          traceId: trace.traceId,
         })) {
           if (chunk.done) addUsage(trace.usage, chunk.usage);
           else if (chunk.content) text += chunk.content;
@@ -598,7 +599,7 @@ class AgentService {
       // 因为此时回答通常只是道歉文案，值得在重写后再输出。
       const bufferContent = bufferAll || (toolStats.executed > 0 && toolStats.succeeded === 0);
       try {
-        for await (const chunk of this.aiService.getCompletionStream("", [], { tools, messages, signal: options.signal })) {
+        for await (const chunk of this.aiService.getCompletionStream("", [], { tools, messages, signal: options.signal, traceId: trace.traceId })) {
           if (chunk.done) {
             toolCalls = chunk.tool_calls || null;
             addUsage(trace.usage, chunk.usage);
@@ -614,10 +615,12 @@ class AgentService {
         }
       } catch (err) {
         if (err.code === 'INCOMPLETE_STREAM') throw err;
-        logEvent('warn', 'agent_round_decide_failed', { round: round + 1, error: err.message });
         trace.finishReason = "error";
         trace.totalMs = Date.now() - totalStart;
         finalizeAgentRun(trace);
+        // 客户端中断：直接终止生成器，不能再向已关闭的连接下发错误/收尾事件
+        if (err.name === 'AbortError' || options.signal?.aborted) throw err;
+        logEvent('warn', 'agent_round_decide_failed', { round: round + 1, error: err.message });
         for (const event of failureOrCloseEvents(trace, emittedAnyContent ? "x" : "", {
           message: `agent 决策失败: ${err.message}`,
           cause: err,
@@ -729,11 +732,21 @@ class AgentService {
       };
 
       const executed = new Array(pendingCalls.length);
-      for (const r of await Promise.all(parallelCalls.map(executeCall))) {
-        executed[r.index] = r;
-      }
-      for (const call of serialCalls) {
-        executed[call.index] = await executeCall(call);
+      try {
+        for (const r of await Promise.all(parallelCalls.map(executeCall))) {
+          executed[r.index] = r;
+        }
+        for (const call of serialCalls) {
+          executed[call.index] = await executeCall(call);
+        }
+      } catch (err) {
+        // 工具执行被客户端中断：补做 trace 收尾，避免 agent 运行统计/trace 缺失
+        if (err.name === 'AbortError' || options.signal?.aborted) {
+          trace.finishReason = "error";
+          trace.totalMs = Date.now() - totalStart;
+          finalizeAgentRun(trace);
+        }
+        throw err;
       }
       const results = executed;
 
@@ -851,7 +864,7 @@ class AgentService {
     let finalStreamed = false;
     let finalAnswer = "";
     try {
-      for await (const chunk of this.aiService.getCompletionStream("", [], { messages, tools: finalTools, signal: options.signal })) {
+      for await (const chunk of this.aiService.getCompletionStream("", [], { messages, tools: finalTools, signal: options.signal, traceId: trace.traceId })) {
           if (chunk.done) {
           addUsage(trace.usage, chunk.usage);
 
@@ -895,10 +908,11 @@ class AgentService {
       }
     } catch (err) {
       if (err.code === 'INCOMPLETE_STREAM') throw err;
-      logEvent('warn', 'agent_final_answer_failed', { error: err.message });
       trace.finishReason = "error";
       trace.totalMs = Date.now() - totalStart;
       finalizeAgentRun(trace);
+      if (err.name === 'AbortError' || options.signal?.aborted) throw err;
+      logEvent('warn', 'agent_final_answer_failed', { error: err.message });
       for (const event of failureOrCloseEvents(trace, emittedAnyContent ? "x" : "", {
         message: `agent 收尾生成失败: ${err.message}`,
         cause: err,

@@ -168,4 +168,68 @@ describe('DocumentService', () => {
       .rejects.toThrow(/质量检查未通过/);
     expect(indexingService.indexDocument).not.toHaveBeenCalled();
   });
+
+  // ==================== 列表摘要读取（hmget） ====================
+
+  it('listDocuments 优先用 hmget 读摘要，不读取 content 字段', async () => {
+    const { DocumentService } = getDocumentService();
+    const indexingService = { indexDocument: vi.fn().mockResolvedValue(2) };
+    const service = new DocumentService({ store: mocks.store, indexingService });
+
+    const { id } = await service.addDocument({ title: '列表摘要文档', content: '很长很长的正文'.repeat(50) });
+
+    mocks.store.hmget = vi.fn(async (key, fields) => {
+      const raw = mocks.hashes.get(key);
+      if (!raw) return null;
+      const out = {};
+      for (const field of fields) out[field] = raw[field] ?? null;
+      return out;
+    });
+
+    const result = await service.listDocuments({ page: 1, limit: 10 });
+
+    expect(mocks.store.hmget).toHaveBeenCalled();
+    const fieldsArg = mocks.store.hmget.mock.calls[0][1];
+    expect(fieldsArg).not.toContain('content');
+    expect(fieldsArg).toEqual(expect.arrayContaining(['id', 'title', 'category', 'sourceRevision', 'metadata']));
+    expect(result.documents).toHaveLength(1);
+    expect(result.documents[0].id).toBe(id);
+    expect(result.documents[0].content).toBeUndefined();
+    expect(result.documents[0].sourceRevision).toBeTruthy();
+  });
+
+  it('历史文档缺少 sourceRevision 时列表按需补读正文并回写', async () => {
+    const { DocumentService } = getDocumentService();
+    const service = new DocumentService({ store: mocks.store, indexingService: { indexDocument: vi.fn() } });
+
+    const crypto = require('crypto');
+    const content = '旧文档正文内容';
+    mocks.hashes.set('document:legacy-doc', {
+      id: 'legacy-doc',
+      title: '旧文档',
+      category: 'general',
+      content,
+      contentLength: content.length,
+      chunkCount: 1,
+      createdAt: 1700000000000,
+    });
+    await mocks.store.sadd('documents:all', 'legacy-doc');
+
+    mocks.store.hmget = vi.fn(async (key, fields) => {
+      const raw = mocks.hashes.get(key);
+      if (!raw) return null;
+      const out = {};
+      for (const field of fields) out[field] = raw[field] ?? null;
+      return out;
+    });
+    mocks.store.hget = vi.fn(async (key, field) => mocks.hashes.get(key)?.[field] ?? null);
+
+    const result = await service.listDocuments();
+    const expected = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+
+    expect(mocks.store.hget).toHaveBeenCalledWith('document:legacy-doc', 'content');
+    expect(result.documents[0].sourceRevision).toBe(expected);
+    // 回写后后续列表无需再读 content
+    expect(mocks.hashes.get('document:legacy-doc').sourceRevision).toBe(expected);
+  });
 });

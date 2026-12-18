@@ -31,9 +31,9 @@ defineEmits(['refresh']);
           <span class="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
           响应延迟 (ms)
         </h2>
-        <button @click="$emit('refresh')" :disabled="metricsLoading"
+        <button type="button" @click="$emit('refresh')" :disabled="metricsLoading"
           class="flex items-center gap-1 px-3 py-1 text-xs text-slate-500 hover:text-wut-600 disabled:opacity-40 transition">
-          <RefreshCw :size="12" :class="{'animate-spin': metricsLoading}" />
+          <RefreshCw :size="12" aria-hidden="true" :class="{'animate-spin': metricsLoading}" />
           刷新
         </button>
       </div>

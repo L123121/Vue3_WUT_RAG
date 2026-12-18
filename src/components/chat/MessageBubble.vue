@@ -130,8 +130,8 @@ const saveEdit = async () => {
   <div :class="['flex', isUser ? 'justify-end' : 'justify-start', 'group']">
     <div :class="['flex max-w-[85%] md:max-w-[75%]', isUser ? 'flex-row-reverse' : 'flex-row', 'items-start gap-2']">
       <!-- Avatar -->
-      <div :class="['w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 shadow-sm overflow-hidden', avatarClasses]">
-        <img v-if="isUser && userAvatar" :src="userAvatar" alt="用户头像" class="w-full h-full object-cover bg-white" @error="onAvatarError" />
+      <div aria-hidden="true" :class="['w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 shadow-sm overflow-hidden', avatarClasses]">
+        <img v-if="isUser && userAvatar" :src="userAvatar" alt="" class="w-full h-full object-cover bg-white" @error="onAvatarError" />
         <User v-if="isUser && !userAvatar" :size="14" class="text-wut-600 dark:text-wut-400" />
         <Bot v-else :size="15" class="text-white" />
       </div>
@@ -141,11 +141,13 @@ const saveEdit = async () => {
         <!-- Retry button for user messages -->
         <button
           v-if="isUser && canRetry"
+          type="button"
           class="retry-btn absolute -right-2 -top-2 flex items-center gap-1 bg-orange-500 hover:bg-orange-600 text-white px-2 py-1 rounded-full text-xs shadow-lg transition-all duration-200 cursor-pointer"
           @click="retryMessage(message.id)"
-          :title="'重新发送'"
+          title="重新发送"
+          aria-label="重新发送此消息"
         >
-          <RotateCcw :size="12" />
+          <RotateCcw :size="12" aria-hidden="true" />
           <span>重发</span>
         </button>
 
@@ -169,6 +171,7 @@ const saveEdit = async () => {
             ref="editTextareaRef"
             v-model="editText"
             rows="3"
+            aria-label="编辑消息内容"
             class="w-full rounded-lg border border-wut-200 dark:border-wut-700 bg-white dark:bg-gray-800 text-slate-800 dark:text-gray-100 text-sm p-2 outline-none focus:ring-2 focus:ring-wut-300 dark:focus:ring-wut-800 resize-y"
             @keydown.enter.exact.prevent="saveEdit"
             @keydown.esc.prevent="cancelEdit"

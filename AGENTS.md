@@ -501,6 +501,15 @@ chat.store（聚合层）→ 页面统一接口
 - ⑤ Agent 遥测：`operationalMetrics.recordAgentRun`（runs/toolCalls/toolFailures/selfRepairs/finishReasons/duration）经 Prometheus 输出 `agent_*` 计数器与 `agent_duration_ms` 直方图；OTel 新增通用 `recordSpan`，Agent 每次工具调用记 `agent.tool <name>` span、收尾记 `agent.turn` span（finishReason/rounds/失败数/自愈属性）
 - 测试：intent-router +3、memory +2（scope/并发锁）、orchestrator +1（降级补回记忆）并更新画像透传断言、agent-tools +2（画像分层/遥测）、operational-metrics/prometheus/otel 各 +1；相关 8 个后端测试文件 139 用例通过、fast 套件 82/83（唯一失败仍为缺 `AI_API_KEY` 的 rag-pipeline e2e，既有环境依赖）、lint 清零
 
+**33. 性能与安全收尾：列表 hmget / Qdrant payload 瘦身 / 解析 Worker / 长会话分批渲染 / CSP 与可访问性（2026-12-19）**
+
+- ① 文档列表不再读全量正文：`SQLiteStore` 新增 `hmget(key, fields)`（按字段列表缓存预编译 `field IN (...)`，pipeline 同步支持），`document.service.listDocuments` 只取 `DOC_LIST_FIELDS`（不含 content）；历史文档缺 `sourceRevision` 时按需单读一次正文并回写，后续列表零额外开销
+- ② Qdrant payload 瘦身：同一 `parentId` 的多个子块 payload 只存一份 `parentText`（挂在首个子块），其余子块存 `parentPointId`；`search` 命中非首块时按 `parentPointId` 一次 `retrieve` 批量回填（失败只告警不阻断）；`QDRANT_PARENT_TEXT_DEDUP=false` 回退每块冗余；存量 collection 需全量重索引后生效
+- ③ 上传解析/OCR 移出主线程：纯解析逻辑拆到 `file-parser.service.js`，新增 `file-parse.worker.js`（每次解析一个 worker，结果后 terminate）；`parseFile` 委托 Worker，`FILE_PARSE_WORKER=false` 回退主线程，`FILE_PARSE_TIMEOUT_MS`（默认 120s）超时终止并返回 `FILE_PARSE_TIMEOUT`
+- ④ 长会话首屏分批渲染（`MessageList.vue`）：首屏只渲染最近 30 条，顶部哨兵 IntersectionObserver + "加载更早消息"按钮按 20 条批次展开（保持 scrollTop 不跳动）；`previousUserMessageById` 只遍历可见窗口；收藏跳转 `scrollToMessage` 可按需展开窗口定位目标消息
+- ⑤ nginx CSP + 可访问性：`nginx.conf` / `nginx.http.conf` 增加严格 CSP（`script-src 'self'`，`style-src 'unsafe-inline'` 容纳关键 CSS 内联与 Vue `:style`，字体仅放行 Google Fonts）及 Permissions-Policy 等安全头，并为有 `add_header` 的 location 重复声明（nginx 不继承）；CodeRunner 沙箱改为同源 `/sandbox-runner.html` 独立页 + nginx 单独放宽 CSP，解决 `srcdoc` 继承父页严格 CSP 导致用户代码无法执行；移除 `index.html`/`vite-plugin-perf.js` 内联 `onload` 事件属性与异步 CSS 改写，字体改为 `main.js` 动态加载；可访问性修复：全局 `:focus-visible` 与 `prefers-reduced-motion`、跳过导航链接、对话框 `role="dialog" aria-modal` 与焦点归还（ConfirmDialog/CitationPopup/CodeRunner）、图标按钮 aria-label、表单控件关联 label/aria-label、可点击 div 改键盘可达（会话/收藏列表）、Toast/Search 等
+- 测试：后端新增 `store-hmget`(3)、`file-parse-worker`(4)，补 `document.service`(+2)、`vector-store-qdrant`(+4)；前端新增 `messageList.window`(5)
+
 
 ### ❌ 尝试但退回
 

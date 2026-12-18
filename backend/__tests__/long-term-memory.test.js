@@ -119,6 +119,42 @@ describe("LongTermMemory 分类治理", () => {
     expect(list.some((m) => m.content === "新加入的高价值事实")).toBe(true);
   }, 20000);
 
+  it("get 回写访问统计时不覆盖并发 add() 合并产生的更新", async () => {
+    const key = "memory:u_race:long_term";
+    const memoryStore = require("../src/services/memory/memory-store.service").redis;
+    await ltm.clear("u_race");
+    ltm.embedder = { isAvailable: false };
+    await ltm.add("u_race", { type: "preference", content: "原始偏好内容", confidence: 0.6 });
+
+    const baseImpl = memoryStore.lrange;
+    let calls = 0;
+    memoryStore.lrange = async function (k, start, end) {
+      if (k === key) {
+        calls += 1;
+        // 锁内重读模拟并发 add 已合并更新正文与置信度
+        if (calls === 2) {
+          const raw = await baseImpl.call(this, k, start, end);
+          const list = JSON.parse(raw[0]);
+          list[0] = { ...list[0], content: "并发更新后的偏好内容", confidence: 0.95 };
+          return [JSON.stringify(list)];
+        }
+      }
+      return baseImpl.call(this, k, start, end);
+    };
+
+    try {
+      const result = await ltm.get("u_race", "偏好");
+      expect(result[0].accessCount).toBe(1);
+      const stored = JSON.parse((await baseImpl.call(memoryStore, key, 0, -1))[0]);
+      expect(stored[0].content).toBe("并发更新后的偏好内容");
+      expect(stored[0].confidence).toBe(0.95);
+      expect(stored[0].accessCount).toBe(1);
+    } finally {
+      memoryStore.lrange = baseImpl;
+      await ltm.clear("u_race");
+    }
+  });
+
   it("embedding 不可用时退化为文本级去重，不报错", async () => {
     ltm.embedder = { isAvailable: false };
     await ltm.add("u_fallback", { type: "fact", content: "完全相同的内容" });

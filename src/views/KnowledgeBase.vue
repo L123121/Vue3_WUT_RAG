@@ -189,23 +189,27 @@ const kbTotalChars = computed(() =>
     <!-- 搜索和过滤 -->
     <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3 mb-4">
       <div class="relative flex-1">
-        <Search class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" :size="14" />
+        <Search class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" :size="14" aria-hidden="true" />
         <input
           v-model="searchQuery"
-          type="text"
+          type="search"
+          aria-label="搜索文档"
           placeholder="搜索文档..."
           class="w-full h-9 pl-8 pr-8 text-sm rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
         />
         <button
           v-if="searchQuery"
+          type="button"
+          aria-label="清空搜索"
           @click="searchQuery = ''"
           class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
         >
-          <X :size="14" />
+          <X :size="14" aria-hidden="true" />
         </button>
       </div>
       <select
         v-model="selectedGroup"
+        aria-label="按一级分类筛选"
         class="w-36 h-9 px-3 text-sm rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
         @change="selectedSubCategory = ''"
       >
@@ -214,6 +218,7 @@ const kbTotalChars = computed(() =>
       </select>
       <select
         v-model="selectedSubCategory"
+        aria-label="按二级分类筛选"
         :disabled="!selectedGroup"
         class="w-36 h-9 px-3 text-sm rounded-lg border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-slate-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-violet-500/30 disabled:opacity-50"
       >
@@ -223,7 +228,7 @@ const kbTotalChars = computed(() =>
     </div>
 
     <!-- 文档列表 -->
-    <div class="flex-1 min-h-0 overflow-y-scroll rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 dark:[&::-webkit-scrollbar-thumb]:bg-gray-600">
+    <div tabindex="0" aria-label="文档列表" class="flex-1 min-h-0 overflow-y-scroll rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 dark:[&::-webkit-scrollbar-thumb]:bg-gray-600">
       <div v-if="loading" class="flex items-center justify-center h-48 text-slate-500 dark:text-gray-400">
         <RefreshCw class="animate-spin mr-2" :size="16" />
         加载中...
@@ -272,18 +277,22 @@ const kbTotalChars = computed(() =>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               <button
+                type="button"
+                :aria-label="`预览文档：${doc.title}`"
                 @click="openPreview(doc)"
                 class="h-7 px-2 rounded-md inline-flex items-center gap-1 text-xs text-slate-500 dark:text-gray-400 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/20 transition-colors"
               >
-                <Eye :size="12" />
+                <Eye :size="12" aria-hidden="true" />
                 <span>预览</span>
               </button>
               <button
                 v-if="showAdmin"
+                type="button"
+                :aria-label="`删除文档：${doc.title}`"
                 @click="openDeleteConfirm(doc)"
                 class="h-7 px-2 rounded-md inline-flex items-center gap-1 text-xs text-slate-500 dark:text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 transition-colors"
               >
-                <Trash2 :size="12" />
+                <Trash2 :size="12" aria-hidden="true" />
                 <span>删除</span>
               </button>
             </div>
@@ -298,22 +307,24 @@ const kbTotalChars = computed(() =>
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
       @click.self="showPreviewModal = false"
     >
-      <div class="w-full max-w-2xl mx-4 max-h-[80vh] rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl flex flex-col">
+      <div role="dialog" aria-modal="true" aria-labelledby="kb-preview-title" class="w-full max-w-2xl mx-4 max-h-[80vh] rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl flex flex-col">
         <div class="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-gray-700 shrink-0">
           <div class="flex items-center gap-3">
-            <div class="w-8 h-8 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center text-violet-600 dark:text-violet-400">
+            <div aria-hidden="true" class="w-8 h-8 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center text-violet-600 dark:text-violet-400">
               <FileText :size="16" />
             </div>
             <div>
-              <h3 class="text-sm font-bold text-slate-800 dark:text-white">{{ previewDoc?.title }}</h3>
+              <h3 id="kb-preview-title" class="text-sm font-bold text-slate-800 dark:text-white">{{ previewDoc?.title }}</h3>
               <p class="text-[10px] text-slate-500 dark:text-gray-400">{{ getGroupLabel(previewDoc?.category) === getCategoryLabel(previewDoc?.category) ? getCategoryLabel(previewDoc?.category) : `${getGroupLabel(previewDoc?.category)} / ${getCategoryLabel(previewDoc?.category)}` }} · {{ formatSize(previewDoc?.contentLength) }}</p>
             </div>
           </div>
           <button
+            type="button"
+            aria-label="关闭文档预览"
             @click="showPreviewModal = false"
             class="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors"
           >
-            <X :size="16" />
+            <X :size="16" aria-hidden="true" />
           </button>
         </div>
         <div ref="previewContentRef" class="flex-1 overflow-y-auto p-5">
@@ -334,13 +345,13 @@ const kbTotalChars = computed(() =>
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
       @click.self="closeDeleteConfirm"
     >
-      <div class="w-full max-w-sm mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="kb-delete-title" class="w-full max-w-sm mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4">
         <div class="flex items-center gap-3 mb-3">
-          <div class="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-900/30 flex items-center justify-center text-rose-600 dark:text-rose-400">
+          <div aria-hidden="true" class="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-900/30 flex items-center justify-center text-rose-600 dark:text-rose-400">
             <Trash2 :size="20" />
           </div>
           <div>
-            <h3 class="text-sm font-bold text-slate-800 dark:text-white">删除文档</h3>
+            <h3 id="kb-delete-title" class="text-sm font-bold text-slate-800 dark:text-white">删除文档</h3>
             <p class="text-xs text-slate-500 dark:text-gray-400 truncate max-w-[200px]">{{ deletingDoc?.title }}</p>
           </div>
         </div>

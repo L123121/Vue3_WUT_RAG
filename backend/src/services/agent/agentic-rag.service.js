@@ -72,6 +72,7 @@ class AgenticRagService {
       signal: options.signal,
       timeout: this.rewriteTimeoutMs,
       retries: 0,
+      ...(options.traceId ? { traceId: options.traceId } : {}),
     });
     return parseRewrite(response?.content, previousQuery);
   }
@@ -212,15 +213,26 @@ class AgenticRagService {
 
     const isProcess = typeof this.ragService.isProcessQuestion === "function"
       && this.ragService.isProcessQuestion(message);
-    const enhancedPrompt = isProcess
-      ? this.ragService.buildProcessPrompt(message, evidence.context)
-      : this.ragService.buildParentChildPrompt(message, evidence.context);
+    let enhancedPrompt;
+    let systemPrompt = "";
+    if (typeof this.ragService.buildPromptMessages === "function") {
+      const parts = this.ragService.buildPromptMessages(message, evidence.context, isProcess);
+      enhancedPrompt = parts.user;
+      systemPrompt = parts.system || "";
+    } else {
+      enhancedPrompt = isProcess
+        ? this.ragService.buildProcessPrompt(message, evidence.context)
+        : this.ragService.buildParentChildPrompt(message, evidence.context);
+    }
     let fullReply = "";
 
     try {
-      for await (const chunk of this.aiService.getCompletionStream(enhancedPrompt, history, {
+      const streamOpts = {
         signal: options.signal,
-      })) {
+        ...(systemPrompt ? { systemPrompt } : {}),
+        ...(trace.traceId ? { traceId: trace.traceId } : {}),
+      };
+      for await (const chunk of this.aiService.getCompletionStream(enhancedPrompt, history, streamOpts)) {
         if (chunk.done) {
           if (isProcess && typeof this.ragService.parseProcessCard === "function") {
             const processCard = this.ragService.parseProcessCard(fullReply);

@@ -282,6 +282,7 @@ onBeforeUnmount(() => speechPlayer.stop());
       :is-loading="messageStore.isLoading"
       :current-streaming-id="messageStore.currentStreamingId"
       :decision-draft="messageStore.decisionDraft"
+      :conversation-id="conversationStore.currentConversationId"
       @copy="handleCopy"
       @focus-input="focusChatInput"
     />

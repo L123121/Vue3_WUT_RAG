@@ -62,6 +62,8 @@ class SQLiteStore {
       delSet: this._db.prepare('DELETE FROM sets WHERE key = ?'),
       delList: this._db.prepare('DELETE FROM list WHERE key = ?'),
     };
+    // hmget 的 IN (?,...) 占位符数量随字段列表变化，按字段列表缓存预编译语句
+    this._hmgetStmtCache = new Map();
 
     // migration runner 会先创建 store.db，因此不能再用“数据库文件不存在”判断旧数据迁移。
     // 只有当前 KV 表为空时才导入旧 store.json，避免覆盖已有 SQLite 数据。
@@ -186,6 +188,16 @@ class SQLiteStore {
       obj[r.field] = this._tryParse(r.value);
     }
     return obj;
+  }
+
+  /**
+   * 只读取 hash 的指定字段（不把大字段如文档正文带出存储层）。
+   * @param {string} key
+   * @param {string[]} fields
+   * @returns {Promise<Object|null>} 字段存在则有值，缺失为 null；hash 不存在返回 null
+   */
+  async hmget(key, fields) {
+    return this._hmget(key, fields);
   }
 
   /**
@@ -338,6 +350,7 @@ class SQLiteStore {
       hset: (k, ...args) => ops.push(['hset', [k, ...args]]),
       hdel: (k, f) => ops.push(['hdel', [k, f]]),
       hgetall: (k) => ops.push(['hgetall', [k]]),
+      hmget: (k, fields) => ops.push(['hmget', [k, fields]]),
       hget: (k, f) => ops.push(['hget', [k, f]]),
       rpush: (k, v) => ops.push(['rpush', [k, v]]),
       lrange: (k, start, end) => ops.push(['lrange', [k, start, end]]),
@@ -401,6 +414,23 @@ class SQLiteStore {
     return row ? this._tryParse(row.value) : null;
   }
 
+  _hmget(key, fields) {
+    const list = Array.isArray(fields) ? fields.filter((f) => typeof f === 'string' && f) : [];
+    if (list.length === 0) return null;
+    let stmt = this._hmgetStmtCache.get(list.join('\u0000'));
+    if (!stmt) {
+      const placeholders = list.map(() => '?').join(', ');
+      stmt = this._db.prepare(`SELECT field, value FROM hash WHERE key = ? AND field IN (${placeholders})`);
+      this._hmgetStmtCache.set(list.join('\u0000'), stmt);
+    }
+    const rows = stmt.all(key, ...list);
+    if (rows.length === 0) return null;
+    const obj = {};
+    for (const field of list) obj[field] = null;
+    for (const r of rows) obj[r.field] = this._tryParse(r.value);
+    return obj;
+  }
+
   _hdel(key, field) { return this._stmt.hdel.run(key, field).changes; }
 
   _del(key) {
@@ -417,6 +447,10 @@ class SQLiteStore {
   _tryParse(value) {
     if (value === null || value === undefined) return null;
     try { return JSON.parse(value); } catch { return value; }
+  }
+
+  close() {
+    try { this._db.close(); } catch { /* 已关闭 */ }
   }
 
   get status() { return 'ready'; }

@@ -88,7 +88,14 @@ const builtinTools = [
           data: { sources },
         };
       } catch (err) {
-        return `知识库检索失败：${err.message}`;
+        // 结构化失败契约：ToolRegistry 对字符串返回值一律判 ok:true，
+        // 这里必须显式 ok:false，否则失败统计/自省修复/前端状态全部失真
+        return {
+          ok: false,
+          content: `知识库检索失败：${err.message}`,
+          data: null,
+          errorCode: 'knowledge_search_failed',
+        };
       }
     }
   },

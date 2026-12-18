@@ -15,9 +15,9 @@ export const ALLOWED_TAGS = [
   'button', 'svg', 'path', 'rect', 'polygon', 'br', 'hr', 'blockquote',
 ];
 
-// DOMPurify 允许的属性
+// DOMPurify 允许的属性（不包含 style：引用徽标等内联样式在消毒之后插入，无需放行）
 export const ALLOWED_ATTR = [
-  'class', 'style', 'data-code', 'data-lang', 'data-index',
+  'class', 'data-code', 'data-lang', 'data-index',
   'xmlns', 'width', 'height', 'viewBox', 'fill', 'stroke',
   'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'd', 'x', 'y', 'rx', 'ry',
   'href', 'target', 'rel', 'points',

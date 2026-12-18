@@ -412,11 +412,12 @@ export const useConversationStore = defineStore('conversation', () => {
     if (immediate) {
       flushSave(conversations.value, currentConversationId.value);
       triggerBackendSync(targetConvId); // 立即同步到后端（fire-and-forget）
-    } else {
+    } else if (!_isStreamingConversation(conv)) {
+      // 流式进行中跳过 localStorage 全量序列化与后端同步：
+      // 半截消息每个防抖窗口写入既卡主线程又产生大量中间态，收尾 immediate=true 会补权威保存。
+      // 其他会话的变更不受影响，照常防抖同步。
       scheduleSave(conversations.value, currentConversationId.value, conv?.id);
-      if (!_isStreamingConversation(conv)) {
-        scheduleBackendSync(500); // 防抖同步到后端
-      }
+      scheduleBackendSync(500);
     }
   };
 

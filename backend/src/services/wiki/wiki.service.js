@@ -365,6 +365,7 @@ ${candidateList}
       const result = await costBudget.runWithoutBudget(() => this.aiService.getCompletion(prompt, [], {
         timeout: relationConfig.relationCompileTimeoutMs || 8000,
         retries: 0,
+        queue: 'background',
       }));
       if (result?.isMock) return [];
       const items = parseJsonArray(result.content);

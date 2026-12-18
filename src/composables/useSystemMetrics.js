@@ -22,6 +22,8 @@ export function useSystemMetrics() {
   }
 
   function startMetricsPolling() {
+    // 重复调用（重复点击 Tab / 快速切换）先清掉旧定时器，避免多个轮询叠加泄漏
+    stopMetricsPolling();
     fetchMetrics();
     metricsTimer = setInterval(fetchMetrics, 5000);
   }

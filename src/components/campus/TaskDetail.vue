@@ -42,8 +42,8 @@ const involvedSteps = change => props.task.steps.filter(step => change.relatedSt
           <h2 class="mt-2 text-xl font-bold text-slate-900 dark:text-white">{{ task.title }}</h2>
           <p class="mt-2 text-xs text-slate-500 dark:text-gray-400">{{ task.completedSteps }} / {{ task.steps.length }} 个步骤完成 · {{ task.materials.filter(item => item.ready).length }} / {{ task.materials.length }} 项材料就绪</p>
         </div>
-        <button type="button" :disabled="busy" :title="task.archived ? '恢复任务' : '归档任务'" class="rounded-lg border border-slate-200 p-2 text-slate-500 dark:border-gray-700 disabled:opacity-40" @click="emit('action', { action: task.archived ? 'restore' : 'archive' })"><Archive :size="16" /></button>
-        <button type="button" :disabled="busy" title="删除任务" class="rounded-lg border border-rose-100 p-2 text-rose-500 dark:border-rose-900 disabled:opacity-40" @click="emit('delete')"><Trash2 :size="16" /></button>
+        <button type="button" :disabled="busy" :title="task.archived ? '恢复任务' : '归档任务'" :aria-label="task.archived ? '恢复任务' : '归档任务'" class="rounded-lg border border-slate-200 p-2 text-slate-500 dark:border-gray-700 disabled:opacity-40" @click="emit('action', { action: task.archived ? 'restore' : 'archive' })"><Archive :size="16" aria-hidden="true" /></button>
+        <button type="button" :disabled="busy" title="删除任务" aria-label="删除任务" class="rounded-lg border border-rose-100 p-2 text-rose-500 dark:border-rose-900 disabled:opacity-40" @click="emit('delete')"><Trash2 :size="16" aria-hidden="true" /></button>
       </div>
       <div class="mt-4 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-gray-800"><div class="h-full rounded-full bg-teal-500 transition-all" :style="{ width: `${task.completedSteps / task.steps.length * 100}%` }" /></div>
       <p class="mt-3 text-xs text-slate-500 dark:text-gray-400">个人办理计划，不代表已向发布方提交或通过审核。页面刷新后进度仍会保留。</p>
@@ -85,7 +85,7 @@ const involvedSteps = change => props.task.steps.filter(step => change.relatedSt
               <CheckCircle2 v-if="step.status === 'completed'" :size="20" class="mt-0.5 shrink-0 text-teal-600" />
               <span v-else class="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] text-slate-500 dark:bg-gray-800">{{ index + 1 }}</span>
               <div class="min-w-0 flex-1"><p class="text-sm font-semibold text-slate-800 dark:text-gray-100">{{ step.title }}</p><p class="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-500 dark:text-gray-400">{{ step.detail }}</p></div>
-              <button type="button" title="编辑步骤，编辑后重新设为待办" class="text-slate-400 hover:text-teal-700" @click="editStep(step)"><PencilLine :size="14" /></button>
+              <button type="button" title="编辑步骤，编辑后重新设为待办" :aria-label="`编辑步骤：${step.title}`" class="text-slate-400 hover:text-teal-700" @click="editStep(step)"><PencilLine :size="14" aria-hidden="true" /></button>
             </div>
             <div class="mt-3 flex flex-wrap items-center justify-between gap-2 pl-7">
               <select :value="step.status" :disabled="!task.confirmedAt" :aria-label="`${step.title}状态`" class="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200" @change="saveStep(step, $event.target.value)"><option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option></select>
@@ -110,8 +110,8 @@ const involvedSteps = change => props.task.steps.filter(step => change.relatedSt
         <div class="mb-3 flex items-center justify-between"><h3 class="text-sm font-semibold text-slate-800 dark:text-gray-100">材料准备</h3><button type="button" class="inline-flex items-center gap-1 text-xs text-teal-700 dark:text-teal-300" @click="materialEditor = { id: '', text: '' }"><Plus :size="14" />添加材料</button></div>
         <div v-for="material in task.materials" :key="material.id" class="flex items-start gap-2 py-2">
           <label class="flex flex-1 items-start gap-2 text-sm text-slate-600 dark:text-gray-300"><input type="checkbox" :checked="material.ready" class="mt-1 accent-teal-600" @change="emit('action', { action: 'material', materialId: material.id, ready: $event.target.checked })" /><span :class="{ 'line-through text-slate-400': material.ready }">{{ material.text }}</span></label>
-          <button type="button" title="修改材料，修改后重新设为待准备" class="text-slate-400" @click="materialEditor = { id: material.id, text: material.text }"><PencilLine :size="14" /></button>
-          <button type="button" title="移除这项材料" class="text-rose-400" @click="emit('action', { action: 'remove_material', materialId: material.id })"><Trash2 :size="14" /></button>
+          <button type="button" title="修改材料，修改后重新设为待准备" :aria-label="`修改材料：${material.text}`" class="text-slate-400" @click="materialEditor = { id: material.id, text: material.text }"><PencilLine :size="14" aria-hidden="true" /></button>
+          <button type="button" title="移除这项材料" :aria-label="`移除材料：${material.text}`" class="text-rose-400" @click="emit('action', { action: 'remove_material', materialId: material.id })"><Trash2 :size="14" aria-hidden="true" /></button>
         </div>
         <p v-if="!task.materials.length" class="text-xs text-slate-400">暂无材料清单，可按最新要求补充。</p>
         <form v-if="materialEditor" class="mt-3 space-y-2" @submit.prevent="emit('action', { action: materialEditor.id ? 'edit_material' : 'add_material', materialId: materialEditor.id, text: materialEditor.text })">

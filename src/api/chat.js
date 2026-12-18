@@ -7,7 +7,7 @@ const HEARTBEAT_INTERVAL = 30000;
 const HEARTBEAT_TIMEOUT = 10000;
 const RESPONSE_HEADERS_TIMEOUT = 30000; // 建连后迟迟不出响应头的兜底（响应后的慢数据由 stallCheck 负责）
 
-import { fetchOpts } from './client.js';
+import { fetchOpts, handleAuthError } from './client.js';
 import { STREAM_STALL_TIMEOUT } from '../utils/streamConstants.js';
 import {
   isRunEventV1,
@@ -34,6 +34,7 @@ export const connectionManager = {
 
   subscribe(callback) {
     this.listeners.add(callback);
+    startHeartbeat();
     return () => this.listeners.delete(callback);
   },
 
@@ -55,12 +56,15 @@ export const connectionManager = {
 let heartbeatTimer = null;
 
 const startHeartbeat = () => {
-  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  // 懒启动：仅在挂载流式订阅/发起请求后开始，不在模块导入时（登录页/分享页）常驻请求
+  if (heartbeatTimer) return;
 
   heartbeatTimer = setInterval(async () => {
     // 断连时也必须继续探测——心跳的职责就是发现恢复。
     // 此前断连即 return，而发送按钮又依赖 isConnected，一次瞬时失败
     // 就会永久锁死发送（只有整页刷新能解开）
+    // 后台 Tab 跳过探测，避免不可见页面持续占用网络/刷新连接状态
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), HEARTBEAT_TIMEOUT);
@@ -85,8 +89,6 @@ const startHeartbeat = () => {
     }
   }, HEARTBEAT_INTERVAL);
 };
-
-startHeartbeat();
 
 /**
  * 组合外部中止信号与响应头超时：任一触发即中止请求。
@@ -119,6 +121,7 @@ const createRequestSignal = (externalSignal, timeoutMs) => {
 
 // Streaming message with stall detection
 export const sendMessageStream = async (message, history = [], callbacks, options = {}) => {
+  startHeartbeat();
   debug('[Stream] sendMessageStream called, message:', message.substring(0, 30));
   const requestSignal = createRequestSignal(options.signal || null, RESPONSE_HEADERS_TIMEOUT);
   const signal = requestSignal.signal;
@@ -341,11 +344,16 @@ export const sendMessageStream = async (message, history = [], callbacks, option
       callbacks.onRetry?.(attempt + 1, maxRetries, retryDelay);
       // 退避等待期间用户点「停止」应立即生效，而非等满退避时长
       await new Promise((resolve) => {
-        const timer = setTimeout(resolve, retryDelay);
-        options.signal?.addEventListener('abort', () => {
+        const onAbort = () => {
           clearTimeout(timer);
           resolve();
-        }, { once: true });
+        };
+        const timer = setTimeout(() => {
+          // 正常等满后退避结束：移除监听，避免长生命周期 signal 上累积
+          options.signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, retryDelay);
+        options.signal?.addEventListener('abort', onAbort, { once: true });
       });
       if (options.signal?.aborted) {
         console.warn('[Stream] 重试退避期间被用户中止');
@@ -371,15 +379,29 @@ export const uploadChatFile = async (file, conversationId = null) => {
   if (conversationId) formData.append('conversationId', conversationId);
 
   // 不能传 fetchOpts（它带了 application/json 头），FormData 必须由浏览器自动设置 multipart/form-data
-  const response = await fetch(`${API_URL}/chat/upload`, {
-    method: 'POST',
-    credentials: 'include',
-    body: formData,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  let response;
+  try {
+    response = await fetch(`${API_URL}/chat/upload`, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('文件上传超时，请检查网络后重试');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!response.ok) {
+    if (response.status === 401) void handleAuthError();
     const err = await response.json().catch(() => ({}));
-    throw new Error(err.error || '文件上传失败');
+    const error = new Error(err.error || err.message || '文件上传失败');
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 };

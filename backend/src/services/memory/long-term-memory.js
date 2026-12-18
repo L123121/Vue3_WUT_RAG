@@ -153,18 +153,34 @@ class LongTermMemory {
       return { ...m, _score: score };
     });
 
-    // 更新访问统计（异步）
+    // 更新访问统计（返回值同步更新；持久化时只写访问字段，避免覆盖并发 add() 的合并结果）
+    const accessedIds = new Set(scored.filter(m => m._score > 0.1).map(m => m.id));
     scored.filter(m => m._score > 0.1).forEach(m => {
       m.accessCount = (m.accessCount || 0) + 1;
       m.lastAccessedAt = new Date().toISOString();
     });
-    const accessed = scored.some(m => m._score > 0.1);
-    if (missingEmbeddings.length > 0 || accessed) {
-      const updates = new Map(scored.map(({ _score, ...memory }) => [memory.id, memory]));
+    const nowIso = new Date().toISOString();
+    // 懒加载 embedding 的回写候选：仅当锁内最新条目的正文未变化且仍缺 embedding 时才写入
+    const snapshotContent = new Map(list.map(m => [m.id, m.content]));
+    const embeddingUpdates = new Map(
+      missingEmbeddings.filter(m => m.embedding).map(m => [m.id, m.embedding])
+    );
+    if (accessedIds.size > 0 || embeddingUpdates.size > 0) {
       await withMemoryLock(key, async () => {
         const latestRaw = await store.lrange(key, 0, -1);
         const latest = parseRedisList(latestRaw);
-        const merged = latest.map(memory => updates.get(memory.id) || memory);
+        const merged = latest.map(memory => {
+          const next = { ...memory };
+          if (accessedIds.has(memory.id)) {
+            next.accessCount = (memory.accessCount || 0) + 1;
+            next.lastAccessedAt = nowIso;
+          }
+          const computedEmbedding = embeddingUpdates.get(memory.id);
+          if (computedEmbedding && !memory.embedding && snapshotContent.get(memory.id) === memory.content) {
+            next.embedding = computedEmbedding;
+          }
+          return next;
+        });
         await replaceList(key, merged);
       });
     }

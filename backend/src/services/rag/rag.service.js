@@ -263,6 +263,14 @@ class RagService {
   }
 
   /**
+   * 结构化 Prompt（system 指令 + user 参考资料/问题）：
+   * 生成层优先走该形态，避免单条消息被上下文边界按 4000 字符截断切掉问题
+   */
+  buildPromptMessages(query, context, isProcess = false) {
+    return ragPrompt.buildPromptMessages(query, context, isProcess);
+  }
+
+  /**
    * 流程类问题识别：办理/申请/补办等结构化流程问题
    */
   isProcessQuestion(query) {

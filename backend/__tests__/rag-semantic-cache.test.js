@@ -75,6 +75,16 @@ describe('SemanticCache 存取', () => {
     expect(cache.lookup([1, 0])).toBeNull();
     expect(cache.stats.size).toBe(0);
   });
+
+  it('不同 scope（topK / category / variant）的相似条目互不复用也不互相覆盖', () => {
+    const cache = new SemanticCache({ threshold: 0.95 });
+    cache.store('问题A', [1, 2, 3], { v: 'top50' }, { scope: { topK: 50, category: null, variant: 'primary' } });
+    cache.store('问题A', [1, 2, 3], { v: 'top25' }, { scope: { topK: 25, category: null, variant: 'primary' } });
+    expect(cache.stats.size).toBe(2);
+    expect(cache.lookup([1, 2, 3], { scope: { topK: 50, category: null, variant: 'primary' } }).value.v).toBe('top50');
+    expect(cache.lookup([1, 2, 3], { scope: { topK: 25, category: null, variant: 'primary' } }).value.v).toBe('top25');
+    expect(cache.lookup([1, 2, 3], { scope: { topK: 50, category: '学校概况', variant: 'primary' } })).toBeNull();
+  });
 });
 
 describe('retrieveCandidates 语义缓存集成', () => {
@@ -138,6 +148,15 @@ describe('retrieveCandidates 语义缓存集成', () => {
     await retrieval.retrieveCandidates(svc, '武理有几个食堂', {});
     bumpCorpusVersion({ reason: 'test_document_update', docId: 'doc-1' });
     await retrieval.retrieveCandidates(svc, '学校一共多少个食堂', {});
+
+    expect(svc.vectorStore.search).toHaveBeenCalledTimes(2);
+  });
+
+  it('topK 不同的调用不分享语义缓存候选池', async () => {
+    const svc = makeSvc([1, 2, 3]);
+
+    await retrieval.retrieveCandidates(svc, '武理有几个食堂', {});
+    await retrieval.retrieveCandidates(svc, '学校一共多少个食堂', { topK: 25 });
 
     expect(svc.vectorStore.search).toHaveBeenCalledTimes(2);
   });

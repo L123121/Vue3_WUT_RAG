@@ -117,20 +117,14 @@ export function perfOptimizePlugin(options = {}) {
           injectContent = `  <style>\n${css}\n  </style>\n`;
         }
 
-        // 2c. 将 CSS link 替换为非阻塞加载（media="print" onload="this.media='all'"）
-        // 关键 CSS 已内联，完整 CSS 可以异步加载
-        let transformed = html;
-        if (criticalCss) {
-          transformed = transformed.replace(
-            /<link rel="stylesheet" crossorigin href="([^"]+\.css)">/g,
-            (match, href) =>
-              `<link rel="stylesheet" href="${href}" media="print" onload="this.media='all'">\n    <noscript>${match}</noscript>`
-          );
-        }
+        // 2c. 保留标准 <link rel="stylesheet">（配合上面的 preload 加载）。
+        // 此前改写成 media="print" + 内联 onload="this.media='all'" 做非阻塞加载，
+        // 但生产 CSP 为 script-src 'self'（无 unsafe-inline），内联事件属性会被拦截，
+        // 导致完整 Tailwind 样式永远不生效。关键 CSS 已内联兜底，桌面端直接用标准链接即可。
 
         // 2d. 插入到 </head> 之前
         const toInject = `${injectContent}${preloadLinks ? preloadLinks + '\n' : ''}  </head>`;
-        return transformed.replace('</head>', toInject);
+        return html.replace('</head>', toInject);
       },
     },
   };

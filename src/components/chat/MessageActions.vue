@@ -158,49 +158,54 @@ const formatTime = (timestamp) =>
         :class="feedbackButtonClasses('like')"
         :disabled="feedbackState === 'submitting'"
         :aria-pressed="selectedFeedback === 'like'"
+        aria-label="回答有帮助"
         title="回答有帮助"
         @click="submitFeedback('like')"
       >
-        <ThumbsUp :size="14" :class="{ 'fill-current': selectedFeedback === 'like' }" />
+        <ThumbsUp :size="14" aria-hidden="true" :class="{ 'fill-current': selectedFeedback === 'like' }" />
       </button>
       <button
         type="button"
         :class="feedbackButtonClasses('dislike')"
         :disabled="feedbackState === 'submitting'"
         :aria-pressed="selectedFeedback === 'dislike'"
+        aria-label="回答需改进"
         title="回答需改进"
         @click="submitFeedback('dislike')"
       >
-        <ThumbsDown :size="14" :class="{ 'fill-current': selectedFeedback === 'dislike' }" />
+        <ThumbsDown :size="14" aria-hidden="true" :class="{ 'fill-current': selectedFeedback === 'dislike' }" />
       </button>
     </div>
     <span v-if="isRagAnswer && (selectedFeedback || feedbackState === 'done')" class="text-xs opacity-60">已反馈</span>
     <span v-else-if="isRagAnswer && feedbackState === 'error'" class="text-xs text-red-400 dark:text-red-300">提交失败</span>
 
     <button
+      type="button"
       v-if="isModel && !isError && messageText"
       class="flex items-center gap-1 hover:text-wut-500 transition-all duration-200 cursor-pointer px-1.5 py-0.5 rounded hover:bg-wut-50 dark:hover:bg-gray-700 text-sm opacity-60 hover:opacity-100"
       @click="toggleSpeech"
       :title="isSpeechActive ? '停止朗读' : '朗读回答'"
       :aria-label="isSpeechActive ? '停止朗读' : '朗读回答'"
     >
-      <Loader2 v-if="isSpeechLoading" :size="14" class="animate-spin" />
-      <Square v-else-if="isSpeechActive" :size="13" class="fill-current" />
-      <Volume2 v-else :size="14" />
+      <Loader2 v-if="isSpeechLoading" :size="14" class="animate-spin" aria-hidden="true" />
+      <Square v-else-if="isSpeechActive" :size="13" class="fill-current" aria-hidden="true" />
+      <Volume2 v-else :size="14" aria-hidden="true" />
       <span>{{ isSpeechLoading ? `生成中${speechProgress ? ` ${speechProgress}` : ''}` : (isSpeechActive ? `停止${speechProgress ? ` ${speechProgress}` : ''}` : '朗读') }}</span>
     </button>
 
     <button
+      type="button"
       v-if="isModel && !isError && messageText"
       class="flex items-center gap-1 hover:text-wut-500 transition-all duration-200 cursor-pointer px-1.5 py-0.5 rounded hover:bg-wut-50 dark:hover:bg-gray-700 text-sm opacity-60 hover:opacity-100"
       @click="copyMessage(messageText)"
       title="复制回复"
     >
-      <Copy :size="14" />
+      <Copy :size="14" aria-hidden="true" />
       <span>复制</span>
     </button>
 
     <button
+      type="button"
       v-if="messageText && !isStreaming"
       class="flex items-center gap-1 transition-all duration-200 cursor-pointer px-1.5 py-0.5 rounded text-sm"
       :class="isFavorited
@@ -208,30 +213,36 @@ const formatTime = (timestamp) =>
         : 'text-slate-400 hover:text-amber-500 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 opacity-60 hover:opacity-100'"
       @click="toggleFavorite"
       :title="isFavorited ? '取消收藏' : '收藏此消息'"
+      :aria-label="isFavorited ? '取消收藏' : '收藏此消息'"
+      :aria-pressed="isFavorited"
     >
-      <Star :size="14" :class="{ 'fill-current': isFavorited }" />
+      <Star :size="14" aria-hidden="true" :class="{ 'fill-current': isFavorited }" />
       <span v-if="isFavorited">已收藏</span>
     </button>
 
     <button
+      type="button"
       v-if="isUser && !isStreaming && !editing"
       class="flex items-center gap-1 hover:text-wut-500 transition-all duration-200 cursor-pointer px-1.5 py-0.5 rounded text-sm opacity-60 hover:opacity-100"
       :class="timeClasses"
       @click="emit('start-edit')"
       title="编辑此消息并重新发送"
+      aria-label="编辑此消息并重新发送"
     >
-      <Pencil :size="14" />
+      <Pencil :size="14" aria-hidden="true" />
     </button>
 
     <button
+      type="button"
       v-if="messageText && !isStreaming"
       :disabled="forkLoading || messageStore.isLoading"
       class="flex items-center gap-1 hover:text-wut-500 transition-all duration-200 cursor-pointer px-1.5 py-0.5 rounded text-sm disabled:opacity-50"
       :class="timeClasses"
       @click="forkFromHere"
       title="从此处分叉出新会话（原会话保持不变）"
+      aria-label="从此处分叉出新会话（原会话保持不变）"
     >
-      <GitFork :size="14" />
+      <GitFork :size="14" aria-hidden="true" />
     </button>
   </div>
 </template>

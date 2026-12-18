@@ -56,11 +56,18 @@ class SemanticCache {
     }
   }
 
+  /** 检索作用域匹配：topK / category / queryVariant 任一不同都不能复用候选池 */
+  static _scopeMatches(entryScope, scope) {
+    if (!scope) return true;
+    const a = entryScope || {};
+    return Object.keys(scope).every((key) => (a[key] ?? null) === (scope[key] ?? null));
+  }
+
   /**
    * 按查询向量找近义条目
    * @returns {{ value: any, query: string, similarity: number } | null}
    */
-  lookup(vector, { corpusVersion } = {}) {
+  lookup(vector, { corpusVersion, scope } = {}) {
     if (!vector || this._entries.length === 0) {
       this._misses++;
       return null;
@@ -71,6 +78,7 @@ class SemanticCache {
     for (let i = 0; i < this._entries.length; i++) {
       const entryVersion = this._entries[i].value?.corpusVersion;
       if (corpusVersion !== undefined && entryVersion !== corpusVersion) continue;
+      if (!SemanticCache._scopeMatches(this._entries[i].scope, scope)) continue;
       const sim = SemanticCache.cosine(vector, this._entries[i].vector);
       if (sim > bestSim) {
         bestSim = sim;
@@ -94,14 +102,15 @@ class SemanticCache {
   }
 
   /**
-   * 写入条目；与现有条目相似度超阈值时原位更新其值（同意图变体不重复占位）
+   * 写入条目；同作用域且相似度超阈值时原位更新其值（同意图变体不重复占位）
    * @returns {boolean} 是否写入
    */
-  store(query, vector, value) {
+  store(query, vector, value, { scope } = {}) {
     if (!vector || !vector.length) return false;
     this._purgeExpired();
     const now = Date.now();
     for (const entry of this._entries) {
+      if (!SemanticCache._scopeMatches(entry.scope, scope)) continue;
       if (SemanticCache.cosine(vector, entry.vector) >= this._threshold) {
         entry.value = value;
         entry.query = query;
@@ -110,7 +119,7 @@ class SemanticCache {
       }
     }
     while (this._entries.length >= this._max) this._entries.shift();
-    this._entries.push({ query, vector, value, expiresAt: now + this._ttl });
+    this._entries.push({ query, vector, value, scope: scope || null, expiresAt: now + this._ttl });
     return true;
   }
 

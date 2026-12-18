@@ -3,8 +3,10 @@ require('dotenv').config();
 const path = require('path');
 const { logEvent } = require('../services/observability/observability.service');
 const aiBaseUrl = process.env.AI_BASE_URL || 'https://api.stepfun.com/v1';
-const jevEnabled = process.env.JEV_DECISION_ENABLED !== 'false';
-const jevMode = process.env.JEV_DECISION_MODE || (jevEnabled ? 'enforce' : 'off');
+// JEV 默认关闭（与 deploy 配置文档一致）：未显式开启时不调用上游、不串联首包延迟；
+// 开启但未指定 mode 时默认 shadow（只记录一致性，不改变路由）
+const jevEnabled = process.env.JEV_DECISION_ENABLED === 'true';
+const jevMode = process.env.JEV_DECISION_MODE || (jevEnabled ? 'shadow' : 'off');
 const jevRolloutEnv = Number.parseFloat(process.env.JEV_DECISION_ROLLOUT_PERCENT);
 const jevMaxRetriesEnv = Number.parseInt(process.env.JEV_DECISION_MAX_RETRIES, 10);
 const jevMaxStateCharsEnv = Number.parseInt(process.env.JEV_DECISION_MAX_STATE_CHARS, 10);
@@ -100,6 +102,11 @@ module.exports = {
     // 双判抽样比例：0.1 = 每 10 条抽 1 条复判，量化 judge 一致性；0 关闭
     doubleJudgeRatio: Number.parseFloat(process.env.JUDGE_DOUBLE_JUDGE_RATIO || '0.1'),
   },
+  // 上传文件解析（CPU 密集的 PDF/DOCX/PPTX/OCR 解析进 Worker 线程，不阻塞事件循环）
+  upload: {
+    parseWorkerEnabled: process.env.FILE_PARSE_WORKER !== 'false',
+    parseTimeoutMs: numberEnv(process.env.FILE_PARSE_TIMEOUT_MS, 120000, { min: 1000, max: 600000, integer: true }),
+  },
   // OCR / 视觉识别配置（扫描件 PDF 与图片表格识别，走 StepFun step-1o-turbo-vision）
   ocr: {
     enabled: process.env.OCR_ENABLED !== 'false',
@@ -118,13 +125,19 @@ module.exports = {
     // 文本型 PDF 表格页检测 + 按页 OCR 重建 Markdown 表格（复用视觉模型，零新依赖）
     tableOcrEnabled: process.env.OCR_TABLE_ENABLED !== 'false',
   },
-  // Embedding 配置（本地 BGE-small-zh dense + n-gram sparse）
+  // Embedding 配置：默认本地 BGE-small-zh；remote 走 OpenAI-compatible /embeddings。
+  // 稠密维度必须与模型及 Qdrant collection 一致，切换模型时使用新集合并全量重索引。
   embedding: {
+    provider: process.env.EMBEDDING_PROVIDER || 'local',
     model: process.env.EMBEDDING_MODEL || 'Xenova/bge-small-zh-v1.5',
+    baseUrl: process.env.EMBEDDING_BASE_URL || '',
+    apiKey: process.env.EMBEDDING_API_KEY || process.env.TOKENRHYTHM_API_KEY || '',
+    dimensions: numberEnv(process.env.EMBEDDING_DIMENSIONS, 512, { min: 1, max: 65536, integer: true }),
+    timeoutMs: numberEnv(process.env.EMBEDDING_TIMEOUT_MS, 30000, { min: 1000, max: 120000, integer: true }),
     cacheDir: process.env.EMBEDDING_CACHE_DIR || path.resolve(__dirname, '../../../.model-cache'),
     localFilesOnly: process.env.EMBEDDING_LOCAL_FILES_ONLY !== 'false',
     sparseDim: numberEnv(process.env.EMBEDDING_SPARSE_DIM, 250002, { min: 1, integer: true }),
-    // 单次送入 ONNX 的批大小：逐条推理会重复摊模型固定开销，真实批量可提升索引吞吐数倍
+    // 本地 ONNX 前向或远程 API 请求的批大小；索引时按此分组并保持结果顺序
     batchSize: numberEnv(process.env.EMBEDDING_BATCH_SIZE, 16, { min: 1, max: 256, integer: true }),
     // BGE-zh v1.5 是 s2p 非对称检索模型：查询侧需加指令前缀、文档侧不加。
     // 置 false 可让查询与文档走同一编码路径，用于 A/B 对比前缀收益（索引无需重建）
@@ -151,6 +164,9 @@ module.exports = {
     fusionNorm: process.env.RAG_FUSION_NORM !== 'false',
     // payload 索引：docId/category 建关键词索引，元数据过滤从全量扫描变为索引查找
     payloadIndexEnabled: process.env.QDRANT_PAYLOAD_INDEX !== 'false',
+    // payload 瘦身：同一 parentId 的多个子块只存一份 parentText（挂在首个子块上），
+    // 其余子块只存 parentPointId，检索时批量回填；QDRANT_PARENT_TEXT_DEDUP=false 回退每块冗余
+    parentTextDedup: process.env.QDRANT_PARENT_TEXT_DEDUP !== 'false',
     // 标量量化（QDRANT_QUANTIZATION=int8）：向量内存约省 75%，需重建 collection 后全量生效
     quantization: process.env.QDRANT_QUANTIZATION || '',
   },

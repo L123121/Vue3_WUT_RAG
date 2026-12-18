@@ -3,11 +3,24 @@
 const { redis: store } = require('./memory-store.service');
 const { logEvent } = require('../observability/observability.service');
 
+// 用户级写队列：update 是 read-modify-write，并发更新不同字段时后写者会覆盖先写者
+const profileQueues = new Map();
+function withProfileLock(key, task) {
+  const previous = profileQueues.get(key) || Promise.resolve();
+  const current = previous.catch(() => {}).then(task);
+  profileQueues.set(key, current);
+  return current.finally(() => {
+    if (profileQueues.get(key) === current) profileQueues.delete(key);
+  });
+}
+
 class UserProfile {
   async update(userId, profile) {
     const key = `memory:${userId}:profile`;
-    const existing = await store.hgetall(key) || {};
-    await store.hset(key, { ...existing, ...profile, updatedAt: new Date().toISOString() });
+    return withProfileLock(key, async () => {
+      const existing = await store.hgetall(key) || {};
+      await store.hset(key, { ...existing, ...profile, updatedAt: new Date().toISOString() });
+    });
   }
 
   async get(userId) {

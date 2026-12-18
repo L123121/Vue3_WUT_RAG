@@ -5,6 +5,7 @@ const jobService = require('../services/jobs/job.service');
 const config = require("../config");
 const {
   createStreamContext,
+  recordRunAborted,
   startSseHeartbeat,
   writeRunCompleted,
   writeRunFailed,
@@ -87,6 +88,7 @@ function createChatHandlers(conversationOrchestrator, dependencies = {}) {
       const { reply: finalAnswer } = finalize(draft);
       audit.answer = finalAnswer;
       if (res.writableEnded) {
+        recordRunAborted(streamContext);
         cleanupClientClose();
         return;
       }
@@ -110,7 +112,10 @@ function createChatHandlers(conversationOrchestrator, dependencies = {}) {
       res.end();
     } catch (error) {
       cleanupClientClose();
-      if (abortController?.signal.aborted) return;
+      if (abortController?.signal.aborted) {
+        recordRunAborted(streamContext);
+        return;
+      }
       logEvent("error", "chat_stream_error", { error: error.message, stack: error.stack });
       if (!res.headersSent) return next(error);
       try {

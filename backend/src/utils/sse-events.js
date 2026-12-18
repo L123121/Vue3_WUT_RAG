@@ -105,6 +105,11 @@ function recordRunMetrics(context, status) {
   });
 }
 
+/** 客户端断开/连接已关闭时不能写终态事件，但运行指标必须按 aborted 记账 */
+function recordRunAborted(context) {
+  recordRunMetrics(context, 'aborted');
+}
+
 function isRunEventV1(context) {
   return context?.streamVersion === RUN_EVENT_VERSION;
 }
@@ -389,6 +394,7 @@ module.exports = {
   createStreamContext,
   isRunEventV1,
   mapInternalEventToRunEvent,
+  recordRunAborted,
   startSseHeartbeat,
   writeRunCompleted,
   writeRunEvent,

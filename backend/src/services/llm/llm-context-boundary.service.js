@@ -25,28 +25,52 @@ const compactCache = createCompactCache();
  * - 输出预算：max_tokens=4000
  * 预算按"从最近消息往回取"累积，超预算即停，保证最近的对话优先保留
  */
-function buildHistoryMessages(message, history = []) {
+function buildHistoryMessages(message, history = [], opts = {}) {
   // 防御：调用方可能传 null/非数组
   if (!Array.isArray(history)) history = [];
   const MAX_HISTORY_MESSAGES = 12;
   const MAX_MESSAGE_CHARS = 2000;
+  const MAX_SYSTEM_MESSAGE_CHARS = config.ai?.contextMessageMaxChars || 4000;
   const MAX_TOTAL_HISTORY_CHARS = 6000;
+  // 当前问题/单轮 prompt 使用整段上下文预算作为单条上限：
+  // RAG 参考资料（默认 6000 字）+ 用户问题拼在同一条消息里，旧上限 4000 会把末尾问题切掉。
+  const configuredCurrent = Number(opts.currentMessageMaxChars);
+  const currentMaxChars = configuredCurrent > 0
+    ? configuredCurrent
+    : (config.ai?.contextMaxChars || 12000);
+
+  // 系统消息（记忆注入 / 滚动摘要）不受 12 条对话窗口挤占，按出现顺序优先保留
+  const systemMessages = [];
+  const conversation = [];
+  let total = 0;
+  for (const h of history) {
+    if (!h) continue;
+    if (h.role === 'system') {
+      const limit = Math.min(MAX_SYSTEM_MESSAGE_CHARS, Math.max(MAX_TOTAL_HISTORY_CHARS - total, 0));
+      const content = String(h.content || '').slice(0, limit);
+      if (!content) continue;
+      systemMessages.push({ role: 'system', content });
+      total += content.length;
+    } else {
+      conversation.push(h);
+    }
+  }
 
   const recent = [];
-  let total = 0;
-  for (let i = history.length - 1; i >= 0 && recent.length < MAX_HISTORY_MESSAGES; i--) {
-    const h = history[i];
+  for (let i = conversation.length - 1; i >= 0 && recent.length < MAX_HISTORY_MESSAGES; i--) {
+    const h = conversation[i];
     const content = String(h?.content || '').slice(0, MAX_MESSAGE_CHARS);
     if (!content) continue;
     // 至少保留 1 条；之后超总预算则停止（最近的对话优先）
     if (recent.length > 0 && total + content.length > MAX_TOTAL_HISTORY_CHARS) break;
-    const role = h.role === 'assistant' ? 'assistant' : h.role === 'system' ? 'system' : 'user';
+    const role = h.role === 'assistant' ? 'assistant' : 'user';
     recent.unshift({ role, content });
     total += content.length;
   }
   return [
+    ...systemMessages,
     ...recent,
-    { role: 'user', content: String(message || '').slice(0, 4000) },
+    { role: 'user', content: String(message || '').slice(0, currentMaxChars) },
   ];
 }
 
@@ -58,9 +82,12 @@ function boundContextMessages(messages = []) {
   if (!Array.isArray(messages)) return [];
   const maxChars = config.ai?.contextMaxChars || 12000;
   const maxMessageChars = config.ai?.contextMessageMaxChars || 4000;
-  const normalized = messages.map((message) => {
+  const normalized = messages.map((message, index) => {
     const role = ['system', 'user', 'assistant', 'tool'].includes(message?.role) ? message.role : 'user';
-    const content = message?.content == null ? null : String(message.content).slice(0, maxMessageChars);
+    // 最后一条 user 消息（当前问题 / RAG prompt）允许使用整段预算：
+    // 超过总预算时下方 selection 会按尾部保留（用户问题位于末尾），而不是在此按 4000 切断
+    const perMessageLimit = index === messages.length - 1 && role === 'user' ? maxChars : maxMessageChars;
+    const content = message?.content == null ? null : String(message.content).slice(0, perMessageLimit);
     const next = { ...message, role, content };
     if (role === 'tool') {
       next.tool_call_id = String(message.tool_call_id || '').slice(0, 160);

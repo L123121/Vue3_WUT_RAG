@@ -177,6 +177,14 @@ describe('message fragments', () => {
     ]));
   });
 
+  it('正文 fragment revision 按长度变化（流式每帧不重复全量哈希）', () => {
+    const first = hydrateMessageFragments({ id: 'm-stream', role: 'model', content: 'abc' });
+    const textFragment = () => first.fragments.find((fragment) => fragment.type === MESSAGE_FRAGMENT_TYPES.TEXT);
+    expect(textFragment().revision).toBe('text:len:3');
+    const second = hydrateMessageFragments({ ...first, content: 'abcdef' });
+    expect(second.fragments.find((fragment) => fragment.type === MESSAGE_FRAGMENT_TYPES.TEXT).revision).toBe('text:len:6');
+  });
+
   it('只有未知节点也属于可渲染消息内容', () => {
     expect(hasRenderableMessageContent({ id: 'm1', role: 'model', fragments: [{ type: 'ui.chart', data: {} }] })).toBe(true);
     expect(hasRenderableMessageContent({ id: 'welcome', role: 'model', content: '欢迎' })).toBe(false);

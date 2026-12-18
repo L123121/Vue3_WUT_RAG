@@ -81,26 +81,30 @@ const {
 
     <!-- 搜索：服务端匹配标题、分类与正文 -->
     <div class="relative mb-4">
-      <Search :size="14" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-gray-500" />
+      <Search :size="14" aria-hidden="true" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-gray-500" />
       <input
         v-model="searchQuery"
         type="search"
+        aria-label="搜索百科词条"
         placeholder="搜索标题、分类或正文…"
         class="w-full rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 pl-9 pr-9 py-2 text-sm text-slate-700 dark:text-gray-200 placeholder:text-slate-400 dark:placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-wut-500/30 focus:border-wut-400"
       />
-      <Loader2 v-if="searching" :size="14" class="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-wut-500" />
+      <Loader2 v-if="searching" :size="14" aria-hidden="true" class="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-wut-500" />
       <button
         v-else-if="searchQuery"
+        type="button"
+        aria-label="清空搜索"
         @click="searchQuery = ''"
         class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:bg-slate-100 dark:hover:bg-gray-800 transition-colors"
       >
-        <X :size="13" />
+        <X :size="13" aria-hidden="true" />
       </button>
     </div>
 
     <!-- 窄屏下分类树不渲染，用下拉兜底 -->
     <select
       v-if="tree.length"
+      aria-label="按一级分类筛选"
       :value="activeGroup"
       @change="selectGroup($event.target.value)"
       class="lg:hidden mb-3 w-full rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-xs text-slate-700 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-wut-500/30"
@@ -115,6 +119,7 @@ const {
       <!-- 分类树 -->
       <aside class="hidden lg:flex w-56 shrink-0 flex-col overflow-y-auto rounded-xl border border-slate-200 dark:border-gray-800 bg-white/70 dark:bg-gray-900/60 p-2">
         <button
+          type="button"
           @click="selectGroup('')"
           :class="[
             'rounded-lg px-2.5 py-1.5 text-left text-xs font-bold transition-colors',
@@ -125,6 +130,7 @@ const {
         </button>
         <div v-for="group in tree" :key="group.key" class="mt-1">
           <button
+            type="button"
             @click="selectGroup(group.key)"
             :class="[
               'w-full flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 text-left text-xs font-semibold transition-colors',
@@ -139,6 +145,7 @@ const {
             <button
               v-for="child in group.children"
               :key="child.key"
+              type="button"
               @click="selectSub(group.key, child.label)"
               :class="[
                 'w-full flex items-center justify-between gap-1 rounded-md px-2 py-1 text-left text-[11px] transition-colors',
@@ -205,7 +212,7 @@ const {
                 ? 'border-slate-200 dark:border-gray-800 hover:border-wut-300 dark:hover:border-wut-700'
                 : 'border-dashed border-amber-300 dark:border-amber-800'"
             >
-              <router-link :to="wikiEntryPath(doc)" class="flex flex-col focus:outline-none">
+              <router-link :to="wikiEntryPath(doc)" class="flex flex-col rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-wut-500">
                 <h2 class="text-sm font-bold text-slate-800 dark:text-gray-100 line-clamp-2 group-hover:text-wut-700 dark:group-hover:text-wut-300 transition-colors">
                   {{ doc.title }}
                   <ChevronRight :size="13" class="inline -mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -222,6 +229,7 @@ const {
               </router-link>
               <button
                 v-if="isAdmin"
+                type="button"
                 @click="toggleVisibility(doc)"
                 :disabled="busyId === doc.id"
                 class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-gray-700 bg-white/90 dark:bg-gray-900/90 px-2 py-1 text-[10px] font-bold text-slate-600 dark:text-gray-300 hover:border-wut-300 dark:hover:border-wut-700 disabled:opacity-50 transition-colors"

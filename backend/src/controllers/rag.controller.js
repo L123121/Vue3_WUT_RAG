@@ -12,6 +12,7 @@ const { trackStream, isDraining, SHUTDOWN_CODE, SHUTDOWN_MESSAGE } = require('..
 const config = require('../config');
 const {
   createStreamContext,
+  recordRunAborted,
   startSseHeartbeat,
   writeRunCompleted,
   writeRunFailed,
@@ -236,6 +237,7 @@ const ragChatStream = async (req, res, next) => {
       writeStreamEvent(res, chunk, streamContext);
     }
     if (res.writableEnded) {
+      recordRunAborted(streamContext);
       cleanupClientClose();
       return;
     }
@@ -262,8 +264,11 @@ const ragChatStream = async (req, res, next) => {
     saveChatMemory(req.userId, message, fullReply);
   } catch (error) {
     cleanupClientClose();
-    // 客户端已断开：不再向其写入错误事件
-    if (abortController?.signal.aborted) return;
+    // 客户端已断开：不再向其写入错误事件，但仍需按 aborted 记运行指标
+    if (abortController?.signal.aborted) {
+      recordRunAborted(streamContext);
+      return;
+    }
     logEvent('error', 'rag_stream_error', { error: error.message, stack: error.stack });
     if (!res.headersSent) return next(error);
     try {
@@ -518,8 +523,9 @@ const listDocuments = async (req, res, next) => {
     const { category, page, limit } = req.query;
     const result = await documentService.listDocuments({
       category,
-      page: parseInt(page) || 1,
-      limit: parseInt(limit) || 20
+      page: Math.max(parseInt(page) || 1, 1),
+      // 列表返回分页摘要，limit 设上限防止单次读取全库摘要放大开销
+      limit: Math.min(Math.max(parseInt(limit) || 20, 1), 100)
     });
     successResponse(res, result, '获取成功');
   } catch (error) {
@@ -640,8 +646,13 @@ const reindexDocuments = async (req, res, next) => {
   reindexPromise = (async () => {
     const docs = await documentService._allDocs();
     documentService._markCorpusChanged('reindex_start', 'all');
-    const totalChunks = await documentService.indexingService.reindexAll(docs, { mode });
-    return { mode, documents: docs.length, totalChunks };
+    try {
+      const totalChunks = await documentService.indexingService.reindexAll(docs, { mode });
+      return { mode, documents: docs.length, totalChunks };
+    } finally {
+      // 重索引结束（成功或失败）再刷新一次版本，清掉重建窗口期内写入的候选缓存
+      documentService._markCorpusChanged('reindex_done', 'all');
+    }
   })();
   try {
     const result = await reindexPromise;

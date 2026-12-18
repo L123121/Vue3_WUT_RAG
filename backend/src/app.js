@@ -86,7 +86,7 @@ async function startServer() {
   // 确保启动后向量库就绪。
   const { EmbeddingService } = require('./services/knowledge/embedding.service');
   void new EmbeddingService().warmup().then((loaded) => {
-    if (!loaded) logEvent('error', 'embedding_warmup_failed', { message: '本地 embedding 模型加载失败，/api/ready 将返回 503（READINESS_REQUIRE_EMBEDDING_MODEL=false 可放行）' });
+    if (!loaded) logEvent('error', 'embedding_warmup_failed', { message: 'Embedding 模型预热或连通性验证失败，/api/ready 将返回 503（READINESS_REQUIRE_EMBEDDING_MODEL=false 可放行）' });
   });
 
   try {

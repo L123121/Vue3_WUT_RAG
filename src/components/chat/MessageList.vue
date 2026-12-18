@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, nextTick, onMounted, computed } from 'vue';
+import { ref, watch, nextTick, onMounted, onBeforeUnmount, computed } from 'vue';
 // 改用普通滚动容器，避免 DynamicScroller 虚拟滚动导致的流式跳动
 import { RefreshCw } from 'lucide-vue-next';
 import { useMessageStore } from '../../stores/message.store.js';
@@ -11,11 +11,28 @@ const props = defineProps({
   currentStreamingId: { type: String, default: '' },
   // agent 决策草稿：仅流式中的气泡展示，tool_call 后收起、done 后转正
   decisionDraft: { type: String, default: '' },
+  conversationId: { type: String, default: '' },
 });
 
 const emit = defineEmits(['copy', 'focus-input']);
 const msgStore = useMessageStore();
 const scrollerRef = ref(null);
+const topSentinelRef = ref(null);
+
+// 长会话首屏只渲染最近 N 条，向上滚动（或点"加载更早消息"）时按批次展开，
+// 避免历史很长时首屏一次性创建几百个气泡 + Markdown 渲染造成白屏卡顿。
+const INITIAL_RENDER_COUNT = 30;
+const LOAD_EARLIER_BATCH = 20;
+const visibleStart = ref(Math.max(0, props.messages.length - INITIAL_RENDER_COUNT));
+const loadingEarlier = ref(false);
+
+const visibleMessages = computed(() => props.messages.slice(visibleStart.value));
+const hiddenCount = computed(() => Math.min(visibleStart.value, props.messages.length));
+const hasMore = computed(() => hiddenCount.value > 0);
+
+const resetRenderWindow = () => {
+  visibleStart.value = Math.max(0, props.messages.length - INITIAL_RENDER_COUNT);
+};
 
 const AUTO_SCROLL_THRESHOLD = 150;
 const shouldAutoScroll = ref(true);
@@ -49,11 +66,20 @@ const handleScroll = () => {
 const handleCopy = (text) => emit('copy', text);
 
 // 预计算每条消息对应的「上一条用户消息」：模板逐行回溯是 O(N²)，
-// 流式期间 messages 数组每帧都被替换，历史长时 vnode diff 开销被放大 N 倍
+// 流式期间 messages 数组每帧都被替换，历史长时 vnode diff 开销被放大 N 倍。
+// 只遍历可见窗口（含窗口前最近一条用户消息），长会话下 O(可见条数)。
 const previousUserMessageById = computed(() => {
   const map = new Map();
+  const start = visibleStart.value;
   let lastUser = null;
-  for (const item of props.messages) {
+  for (let i = start - 1; i >= 0; i--) {
+    if (props.messages[i]?.role === 'user') {
+      lastUser = props.messages[i];
+      break;
+    }
+  }
+  for (let i = start; i < props.messages.length; i++) {
+    const item = props.messages[i];
     map.set(item.id, lastUser);
     if (item.role === 'user') lastUser = item;
   }
@@ -108,11 +134,76 @@ watch(() => {
   scrollToBottom();
 });
 
-onMounted(() => {
-  scrollToBottom(true);
+// 展开更早的消息：记录展开前滚动高度，渲染后补偿 scrollTop，避免视图跳回顶部
+const loadEarlier = async (batch = LOAD_EARLIER_BATCH) => {
+  if (visibleStart.value <= 0 || loadingEarlier.value) return;
+  const el = getScrollContainer();
+  const previousHeight = el?.scrollHeight ?? 0;
+  const previousTop = el?.scrollTop ?? 0;
+  loadingEarlier.value = true;
+  visibleStart.value = Math.max(0, visibleStart.value - batch);
+  await nextTick();
+  if (el) {
+    el.scrollTop = previousTop + (el.scrollHeight - previousHeight);
+  }
+  loadingEarlier.value = false;
+};
+
+// 切会话/首条消息变化时重置窗口到最近 N 条
+watch(
+  () => `${props.conversationId}\u0000${props.messages[0]?.id ?? ''}`,
+  () => {
+    resetRenderWindow();
+    scrollToBottom(true);
+  },
+);
+
+let topObserver = null;
+let initialScrollReady = false;
+const observeTopSentinel = () => {
+  topObserver?.disconnect();
+  topObserver = null;
+  const target = topSentinelRef.value;
+  if (!target || typeof IntersectionObserver === 'undefined') return;
+  topObserver = new IntersectionObserver((entries) => {
+    if (!initialScrollReady) return;
+    if (entries.some((entry) => entry.isIntersecting)) {
+      void loadEarlier();
+    }
+  }, {
+    root: getScrollContainer(),
+    rootMargin: '120px 0px 0px 0px',
+  });
+  topObserver.observe(target);
+};
+watch(topSentinelRef, observeTopSentinel);
+
+onMounted(async () => {
+  await scrollToBottom(true);
+  initialScrollReady = true;
+  observeTopSentinel();
 });
 
-defineExpose({ scrollToBottom, shouldAutoScroll });
+onBeforeUnmount(() => {
+  topObserver?.disconnect();
+  topObserver = null;
+});
+
+// 收藏夹跳转定位：目标消息不在当前窗口时先展开到该条再滚动
+const scrollToMessage = async (messageId) => {
+  const index = props.messages.findIndex((item) => item.id === messageId);
+  if (index === -1) return false;
+  if (index < visibleStart.value) {
+    visibleStart.value = index;
+    await nextTick();
+  }
+  const target = document.getElementById(`msg-${messageId}`);
+  if (!target) return false;
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  return true;
+};
+
+defineExpose({ scrollToBottom, shouldAutoScroll, loadEarlier, scrollToMessage, visibleStart });
 </script>
 
 <template>
@@ -124,6 +215,7 @@ defineExpose({ scrollToBottom, shouldAutoScroll });
       role="log"
       aria-live="polite"
       aria-label="聊天消息"
+      tabindex="0"
       class="flex-1 min-h-0 overflow-y-auto p-4 space-y-4"
       @scroll="handleScroll"
     >
@@ -136,8 +228,23 @@ defineExpose({ scrollToBottom, shouldAutoScroll });
            布局与绘制，v-memo 省的是 vnode 创建与 diff，两层互补。
            依赖里带上"是否流式中"与 decisionDraft：流式切换时修正 content-visibility
            排除样式，决策草稿逐帧变化只重渲染当前流式气泡。 -->
+      <!-- 长会话分批渲染：顶部哨兵进入视口或点击按钮时展开更早的一批消息 -->
       <div
-        v-for="item in messages"
+        v-if="hasMore"
+        ref="topSentinelRef"
+        class="flex justify-center"
+      >
+        <button
+          type="button"
+          :disabled="loadingEarlier"
+          class="rounded-full border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-gray-300 hover:bg-slate-50 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
+          @click="loadEarlier()"
+        >
+          {{ loadingEarlier ? '加载中…' : `加载更早消息（还有 ${hiddenCount} 条）` }}
+        </button>
+      </div>
+      <div
+        v-for="item in visibleMessages"
         :key="item.id"
         :id="`msg-${item.id}`"
         v-memo="[
@@ -161,7 +268,7 @@ defineExpose({ scrollToBottom, shouldAutoScroll });
     </div>
 
     <!-- Skeleton: initial loading state -->
-    <div v-else-if="isLoading" class="flex-1 flex flex-col p-4 space-y-6">
+    <div v-else-if="isLoading" aria-hidden="true" class="flex-1 flex flex-col p-4 space-y-6">
       <!-- AI message skeleton -->
       <div class="flex items-start gap-2">
         <div class="w-8 h-8 rounded-full skeleton-shimmer bg-slate-200 dark:bg-gray-700 shrink-0"></div>
@@ -190,7 +297,7 @@ defineExpose({ scrollToBottom, shouldAutoScroll });
     </div>
 
     <!-- Typing indicator：流式进行中且首字节尚未到达时显示 -->
-    <div v-if="showTypingIndicator" class="flex justify-start px-4 pb-4">
+    <div v-if="showTypingIndicator" role="status" aria-live="polite" class="flex justify-start px-4 pb-4">
       <div class="flex items-center ml-10 bg-white dark:bg-gray-800 px-4 py-3 rounded-2xl rounded-tl-none border border-slate-100 dark:border-gray-700 shadow-sm">
         <div class="flex items-center gap-1 mr-2">
           <span class="w-1.5 h-1.5 rounded-full bg-wut-500 animate-bounce" style="animation-delay: 0s"></span>
@@ -203,7 +310,7 @@ defineExpose({ scrollToBottom, shouldAutoScroll });
 
     <!-- Reconnection overlay -->
     <Transition name="reconnect">
-      <div v-if="msgStore.isReconnecting" class="absolute bottom-24 left-1/2 -translate-x-1/2 z-20">
+      <div v-if="msgStore.isReconnecting" role="status" aria-live="polite" class="absolute bottom-24 left-1/2 -translate-x-1/2 z-20">
         <div class="flex items-center gap-2.5 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-full px-4 py-2 shadow-lg backdrop-blur-sm">
           <RefreshCw :size="14" class="text-amber-600 dark:text-amber-400 animate-spin" />
           <span class="text-xs font-medium text-amber-700 dark:text-amber-300">

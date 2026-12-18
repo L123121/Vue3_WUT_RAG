@@ -115,7 +115,8 @@ export function useWikiBrowse() {
     }
   };
 
-  const runSearch = async (keyword) => {
+  let searchSeq = 0;
+  const runSearch = async (keyword, seq = ++searchSeq) => {
     const query = keyword.trim();
     if (!query) {
       searchResults.value = null;
@@ -128,6 +129,8 @@ export function useWikiBrowse() {
         q: query,
         includeHidden: showHidden.value && isAdmin.value,
       });
+      // 迟到响应守卫：用户已改词/清空时，旧请求结果不得覆盖当前搜索状态
+      if (seq !== searchSeq) return;
       if (!result?.success) throw new Error(result?.message || '搜索失败');
       // 搜索结果保持服务端相关度顺序，不重排进分类树
       searchResults.value = (result.data?.entries || []).map(doc => ({
@@ -136,23 +139,26 @@ export function useWikiBrowse() {
         subLabel: '',
       }));
     } catch (error) {
+      if (seq !== searchSeq) return;
       console.error('[wiki] 搜索失败:', error);
       toast.error(error.message || '搜索失败');
     } finally {
-      searching.value = false;
+      if (seq === searchSeq) searching.value = false;
     }
   };
 
   let searchTimer = null;
   watch(searchQuery, (value) => {
     if (searchTimer) clearTimeout(searchTimer);
+    searchSeq += 1; // 立即作废在途请求（防抖等待期间的旧结果也不能落地）
     if (!value.trim()) {
       searchResults.value = null;
       searching.value = false;
       return;
     }
     searching.value = true;
-    searchTimer = setTimeout(() => runSearch(value), SEARCH_DEBOUNCE_MS);
+    const seq = searchSeq;
+    searchTimer = setTimeout(() => runSearch(value, seq), SEARCH_DEBOUNCE_MS);
   });
   onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer); });
 

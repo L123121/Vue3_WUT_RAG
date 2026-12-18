@@ -130,7 +130,9 @@ export function useKnowledgeBase() {
   };
 
   // 预览文档
+  let previewSeq = 0;
   const openPreview = async (doc) => {
+    const seq = ++previewSeq;
     previewDoc.value = doc;
     showPreviewModal.value = true;
     previewLoading.value = true;
@@ -138,17 +140,22 @@ export function useKnowledgeBase() {
 
     try {
       const result = await getDocumentContent(doc.id);
+      // 迟到响应守卫：快速连续点击两个文档时，先发后到的内容不能覆盖当前预览
+      if (seq !== previewSeq) return;
       if (result.success) {
         previewContent.value = result.data.content || '无内容';
       } else {
         previewContent.value = '加载失败';
       }
     } catch (error) {
+      if (seq !== previewSeq) return;
       console.error('加载文档内容失败:', error);
       previewContent.value = '加载失败';
     } finally {
-      previewLoading.value = false;
-      scrollPreviewToHit();
+      if (seq === previewSeq) {
+        previewLoading.value = false;
+        scrollPreviewToHit();
+      }
     }
   };
 

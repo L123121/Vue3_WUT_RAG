@@ -101,7 +101,7 @@ function assembleToolCalls(toolCallMap, hasToolCalls, needsTools) {
  * 解析 LLM SSE 流：yield { content, done } 增量片段，终态时附带 usage 与 tool_calls。
  * res 为 httpClient.requestStream 返回的可迭代响应。
  */
-async function* parseSseStream(res, provider, opts = {}, llmSpan = null, assembleToolCallsFn = assembleToolCalls) {
+async function* parseSseStream(res, provider, opts = {}, llmSpan = null, assembleToolCallsFn = assembleToolCalls, startedAt = 0) {
   let buf = '';
   let streamUsage = null;
   let usageRecorded = false;
@@ -111,10 +111,20 @@ async function* parseSseStream(res, provider, opts = {}, llmSpan = null, assembl
   const toolCallMap = new Map();
   let hasToolCalls = false;
   const needsTools = Array.isArray(opts.tools) && opts.tools.length > 0;
+  // Anthropic 的 message_start / message_delta 各带一部分 usage，必须合并而不是后者覆盖前者
+  const mergeUsage = (incoming) => {
+    if (!incoming || typeof incoming !== 'object') return;
+    streamUsage = { ...(streamUsage || {}), ...incoming };
+  };
   const recordUsage = () => {
     if (usageRecorded || !streamUsage) return;
     usageRecorded = true;
-    operationalMetrics.recordLlmUsage({ model: provider.model, usage: streamUsage, traceId: opts.traceId });
+    operationalMetrics.recordLlmUsage({
+      model: provider.model,
+      usage: streamUsage,
+      traceId: opts.traceId,
+      latencyMs: startedAt ? Date.now() - startedAt : 0,
+    });
     setLlmUsage(llmSpan, streamUsage);
   };
 
@@ -135,7 +145,9 @@ async function* parseSseStream(res, provider, opts = {}, llmSpan = null, assembl
       }
       try {
         const j = JSON.parse(d);
-        if (j.usage) streamUsage = j.usage;
+        // Anthropic message_start 的 usage 位于 message.usage；message_delta 位于顶层 usage
+        const incomingUsage = j.usage || j.message?.usage;
+        if (incomingUsage) mergeUsage(incomingUsage);
         let content = '';
         let done = false;
         if (provider.anthropicMode) {
@@ -185,7 +197,8 @@ async function* parseSseStream(res, provider, opts = {}, llmSpan = null, assembl
       } else {
         try {
           const j = JSON.parse(data);
-          if (j.usage) streamUsage = j.usage;
+          const incomingUsage = j.usage || j.message?.usage;
+          if (incomingUsage) mergeUsage(incomingUsage);
           const content = provider.anthropicMode
             ? (j.type === 'content_block_delta' ? (j.delta?.text || '') : (j.delta?.text || ''))
             : (j.choices?.[0]?.delta?.content || '');

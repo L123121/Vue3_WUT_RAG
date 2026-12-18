@@ -2,9 +2,7 @@
 
 const { assemblePromptLayers } = require('../llm/prompt-layers.service');
 
-function buildParentChildPrompt(query, context) {
-  if (!context) return query;
-  const instructions = `你是武汉理工大学校园知识助手。请严格根据“参考资料”回答用户问题。
+const PARENT_CHILD_INSTRUCTIONS = `你是武汉理工大学校园知识助手。请严格根据“参考资料”回答用户问题。
 
 要求：
 1. 回答要详细、完整、具体：把资料中的关键信息（时间、地点、条件、流程、数量、联系方式等）都展开说明，分点或分条组织，不要只给一句话结论。
@@ -13,14 +11,40 @@ function buildParentChildPrompt(query, context) {
 4. 如果不同文档存在冲突，优先说明冲突点，不要自行合并成确定结论。
 5. 输出用 Markdown 排版：标题和列表项必须独占一行。重要信息加粗，方便阅读。`;
 
-  const referenceBlock = `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const PROCESS_INSTRUCTIONS = `你是武汉理工大学校园知识助手。请严格根据“参考资料”回答用户问题，并且必须输出严格 JSON。
+
+要求：
+1. 只依据参考资料回答，不要编造资料中没有的信息；资料不足时对应字段填 null 或空数组。
+2. 输出结构：{"summary":"一句话概述","steps":[{"title":"步骤标题","detail":"操作说明"}],"materials":[],"location":null,"duration":null,"notes":null}
+3. 步骤中的关键事实请标注文档引用，例如 detail 中写“根据【文档 1】”。
+4. steps 至少 1 项；不要使用 Markdown 代码块，不要输出 JSON 之外的文字。`;
+
+function buildReferenceBlock(query, context) {
+  return `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 参考资料：
 ${context}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 用户问题：${query}`;
+}
 
-  return assemblePromptLayers({ stable: [instructions], dynamic: [referenceBlock] }).text;
+/**
+ * 结构化 Prompt：指令与参考资料拆成 system / user 两条消息。
+ * 主链路使用该形态，避免整段拼成单条消息后被上下文边界按单条上限截断
+ * （用户问题位于拼接串末尾，截断会直接切掉问题）。
+ */
+function buildPromptMessages(query, context, isProcess = false) {
+  if (!context) return { system: '', user: String(query || '') };
+  return {
+    system: isProcess ? PROCESS_INSTRUCTIONS : PARENT_CHILD_INSTRUCTIONS,
+    user: buildReferenceBlock(query, context),
+  };
+}
+
+function buildParentChildPrompt(query, context) {
+  if (!context) return query;
+  const parts = buildPromptMessages(query, context, false);
+  return assemblePromptLayers({ stable: [parts.system], dynamic: [parts.user] }).text;
 }
 
 function isProcessQuestion(query) {
@@ -29,22 +53,8 @@ function isProcessQuestion(query) {
 
 function buildProcessPrompt(query, context) {
   if (!context) return query;
-  const instructions = `你是武汉理工大学校园知识助手。请严格根据“参考资料”回答用户问题，并且必须输出严格 JSON。
-
-要求：
-1. 只依据参考资料回答，不要编造资料中没有的信息；资料不足时对应字段填 null 或空数组。
-2. 输出结构：{"summary":"一句话概述","steps":[{"title":"步骤标题","detail":"操作说明"}],"materials":[],"location":null,"duration":null,"notes":null}
-3. 步骤中的关键事实请标注文档引用，例如 detail 中写“根据【文档 1】”。
-4. steps 至少 1 项；不要使用 Markdown 代码块，不要输出 JSON 之外的文字。`;
-
-  const referenceBlock = `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-参考资料：
-${context}
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-用户问题：${query}`;
-
-  return assemblePromptLayers({ stable: [instructions], dynamic: [referenceBlock] }).text;
+  const parts = buildPromptMessages(query, context, true);
+  return assemblePromptLayers({ stable: [parts.system], dynamic: [parts.user] }).text;
 }
 
 function parseProcessCard(reply) {
@@ -87,6 +97,7 @@ module.exports = {
   buildNoReliableSourcesReply,
   buildParentChildPrompt,
   buildProcessPrompt,
+  buildPromptMessages,
   isProcessQuestion,
   parseProcessCard,
 };

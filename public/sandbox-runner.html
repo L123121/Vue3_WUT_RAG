@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>代码执行沙箱</title>
+  </head>
+  <body>
+    <script>
+      // 独立文档承载 CodeRunner 沙箱：主页面 CSP 为 script-src 'self'（拒绝内联脚本），
+      // srcdoc iframe 会继承父页 CSP 导致用户代码无法执行；这里改为同源独立页面，
+      // 由 nginx 对该路径单独下发放宽的 CSP（script-src 'unsafe-inline'）。
+      // 页面本身不包含任何业务数据，只执行父页面 postMessage 传入的脚本。
+      (function () {
+        window.addEventListener('message', function (event) {
+          if (event.source !== window.parent) return;
+          var data = event.data || {};
+          if (data.type !== 'run' || typeof data.script !== 'string') return;
+          var script = document.createElement('script');
+          script.textContent = data.script;
+          document.body.appendChild(script);
+        });
+        try {
+          window.parent.postMessage({ type: 'ready' }, '*');
+        } catch (err) {
+          // 忽略父页面不可用的情况
+        }
+      })();
+    </script>
+  </body>
+</html>

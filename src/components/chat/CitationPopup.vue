@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
 import { X, BookOpen, Database, ExternalLink } from 'lucide-vue-next';
 import MarkdownRenderer from './MarkdownRenderer.vue';
@@ -16,6 +16,19 @@ const props = defineProps({
 
 const emit = defineEmits(['close']);
 const router = useRouter();
+const dialogRef = ref(null);
+let previouslyFocused = null;
+
+watch(() => props.popup, async (popup) => {
+  if (popup) {
+    previouslyFocused = typeof document !== 'undefined' ? document.activeElement : null;
+    await nextTick();
+    dialogRef.value?.focus();
+  } else if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+    previouslyFocused.focus();
+    previouslyFocused = null;
+  }
+});
 
 const target = () => citationTarget(props.popup?.source);
 const details = computed(() => citationSourceDetails(props.popup?.source || {}));
@@ -42,18 +55,26 @@ const openSourceInWiki = () => {
     <Transition name="popup">
       <div v-if="popup" class="fixed inset-0 z-50 flex items-center justify-center p-4" @click.self="emit('close')">
         <div class="absolute inset-0 bg-black/30 backdrop-blur-sm" @click="emit('close')"></div>
-        <div role="dialog" aria-label="引用来源" @keydown.esc="emit('close')" class="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-gray-700 max-w-lg w-full max-h-[80vh] overflow-hidden flex flex-col">
+        <div
+          ref="dialogRef"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="citation-popup-title"
+          tabindex="-1"
+          @keydown.esc="emit('close')"
+          class="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-gray-700 max-w-lg w-full max-h-[80vh] overflow-hidden flex flex-col outline-none"
+        >
           <!-- Header -->
           <div class="flex items-center justify-between px-5 py-3 border-b border-slate-100 dark:border-gray-800 shrink-0">
             <div class="flex items-center gap-2 min-w-0">
               <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-wut-100 dark:bg-wut-900/40 text-wut-700 dark:text-wut-300 text-xs font-bold shrink-0">{{ popup.index }}</span>
               <div class="min-w-0">
-                <span class="text-sm font-semibold text-slate-800 dark:text-white truncate block">{{ popup.source.title }}</span>
+                <span id="citation-popup-title" class="text-sm font-semibold text-slate-800 dark:text-white truncate block">{{ popup.source.title }}</span>
                 <span v-if="popup.source.category" class="text-[10px] text-slate-500 dark:text-gray-400">{{ popup.source.category }}</span>
               </div>
             </div>
             <button type="button" aria-label="关闭引用来源" @click="emit('close')" class="shrink-0 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800 text-slate-400 hover:text-slate-600 dark:hover:text-gray-200 transition-colors cursor-pointer">
-              <X :size="16" />
+              <X :size="16" aria-hidden="true" />
             </button>
           </div>
           <!-- Content -->

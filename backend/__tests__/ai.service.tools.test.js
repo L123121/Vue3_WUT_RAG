@@ -202,6 +202,30 @@ describe('AiService._buildStreamPayload', () => {
     expect(payload.stream_options).toEqual({ include_usage: true });
   });
 
+  it('Anthropic 流式 usage 合并 message_start 与 message_delta，并带上 traceId/latency', async () => {
+    const svc = makeService();
+    const { operationalMetrics } = require('../src/services/observability/operational-metrics.service');
+    const spy = vi.spyOn(operationalMetrics, 'recordLlmUsage').mockImplementation(() => {});
+    const anthropicProvider = { anthropicMode: true, model: 'claude-test' };
+    const res = makeFakeRes([
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":1}}}\n\n',
+      'data: {"type":"content_block_delta","delta":{"text":"你好"}}\n\n',
+      'data: {"type":"message_delta","usage":{"output_tokens":7}}\n\n',
+    ]);
+    const chunks = [];
+    for await (const chunk of svc._parseStream(res, anthropicProvider, { traceId: 'trace_anthropic' }, null, Date.now() - 5)) {
+      chunks.push(chunk);
+    }
+    const done = chunks.at(-1);
+    expect(done.usage).toEqual({ input_tokens: 12, output_tokens: 7 });
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({
+      traceId: 'trace_anthropic',
+      usage: { input_tokens: 12, output_tokens: 7 },
+      latencyMs: expect.any(Number),
+    }));
+    spy.mockRestore();
+  });
+
   it('Anthropic 请求不携带 OpenAI stream_options', () => {
     const svc = makeService();
     svc._buildMessages = vi.fn().mockReturnValue([{ role: 'user', content: '你好' }]);

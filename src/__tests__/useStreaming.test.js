@@ -98,6 +98,25 @@ describe('useStreaming 状态机', () => {
     expect(api.currentStreamingId.value).toBeNull();
   });
 
+  it('流式帧不写 localStorage，收尾后一次性持久化全文', async () => {
+    const store = setup();
+    const promise = api.sendMessage('你好');
+    const cb = capturedCallbacks();
+
+    cb.onChunk('流式正文');
+    vi.advanceTimersToNextFrame();
+    expect(msgText(store)).toBe('流式正文');
+
+    // 流式期间不再触发 300ms 防抖落盘（避免每帧解析+序列化整份缓存）
+    vi.advanceTimersByTime(1000);
+    const midCache = localStorage.getItem('chat_cache:guest') || '';
+    expect(midCache).not.toContain('流式正文');
+
+    cb.onDone();
+    await promise;
+    expect(localStorage.getItem('chat_cache:guest') || '').toContain('流式正文');
+  });
+
   it('onRetry 清空已写入的半截内容,重发后不出现"半截+完整"拼接', async () => {
     const store = setup();
     const promise = api.sendMessage('你好');

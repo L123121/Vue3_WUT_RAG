@@ -94,8 +94,13 @@ let _modelLoadError = null;
  * @returns {{status: 'ok'|'degraded', degradedEncodeCount: number, lastDegradedAt: string|null}}
  */
 function getEmbeddingHealth() {
+  const provider = config.embedding.provider || 'local';
   return {
     status: _degradedEncodeCount > 0 || _modelState === 'failed' ? 'degraded' : 'ok',
+    provider,
+    model: config.embedding.model || DEFAULT_MODEL,
+    dimensions: config.embedding.dimensions || DEFAULT_DENSE_DIM,
+    configured: provider !== 'remote' || Boolean(config.embedding.baseUrl && config.embedding.apiKey),
     modelState: _modelState,
     ...(_modelLoadError ? { modelLoadError: _modelLoadError } : {}),
     degradedEncodeCount: _degradedEncodeCount,
@@ -121,14 +126,22 @@ function setSparseStats(stats) {
 }
 
 /**
- * BGE-small-zh Embedding 服务
+ * 混合 Embedding 服务。
  *
- * 本地 BGE-small-zh (ONNX) 作为唯一 embedding 模型，确保入库和查询使用同一语义空间。
- * 模型不可用时自动降级到 n-gram fallback。
+ * 默认使用本地 BGE-small-zh (ONNX) + n-gram sparse；provider=remote 时，
+ * dense 改走 OpenAI-compatible /embeddings，sparse 仍由本地生成。
+ * 入库与查询必须固定同一 provider/model/dimensions，切换后使用新 collection 全量重索引。
  */
 class EmbeddingService {
-  constructor() {
+  constructor(options = {}) {
+    this.provider = config.embedding.provider || 'local';
+    this.isRemote = this.provider === 'remote';
     this.model = config.embedding.model || DEFAULT_MODEL;
+    this.baseUrl = config.embedding.baseUrl || '';
+    this.apiKey = config.embedding.apiKey || '';
+    this.dimensions = config.embedding.dimensions || DEFAULT_DENSE_DIM;
+    this.timeoutMs = config.embedding.timeoutMs || 30000;
+    this.fetch = options.fetch || globalThis.fetch;
     this.cacheDir = config.embedding.cacheDir || DEFAULT_CACHE_DIR;
     this.localFilesOnly = config.embedding.localFilesOnly !== false;
     this.sparseDim = config.embedding.sparseDim || DEFAULT_SPARSE_DIM;
@@ -188,8 +201,16 @@ class EmbeddingService {
     return this._modelLoading;
   }
 
-  /** 启动预热：让模型缺失在就绪探针阶段暴露，而不是等到第一条用户查询才静默降级 */
+  /** 启动预热：本地加载 ONNX；远程发一条短文本验证凭据、模型权限与向量维度 */
   async warmup() {
+    if (this.isRemote) {
+      try {
+        await this._callApiBatch(['武汉理工大学']);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const extractor = await this._ensureLocalModel();
     return Boolean(extractor);
   }
@@ -209,6 +230,8 @@ class EmbeddingService {
    * 索引侧向量不变，所以开启该前缀**无需重建索引**，可当天 A/B 对比收益。
    */
   async embedQuery(text) {
+    // 远程 BGE-M3 不加本地 BGE-zh v1.5 的专用指令前缀，查询与文档可共享缓存。
+    if (this.isRemote) return this._embedOne(text, 'doc');
     return this._embedOne(text, this.queryInstructionEnabled ? 'query' : 'doc');
   }
 
@@ -223,9 +246,11 @@ class EmbeddingService {
     const cacheKey = this._cacheKey(text, mode);
     if (this._cache.has(cacheKey)) return this._cache.get(cacheKey);
 
-    const localResult = await this._localHybridEmbed(text, { queryMode: mode === 'query' });
-    this._cacheSet(cacheKey, localResult);
-    return localResult;
+    const result = this.isRemote
+      ? await this._remoteHybridEmbed(text)
+      : await this._localHybridEmbed(text, { queryMode: mode === 'query' });
+    this._cacheSet(cacheKey, result);
+    return result;
   }
 
   /**
@@ -252,7 +277,10 @@ class EmbeddingService {
 
     for (let start = 0; start < pending.length; start += this.batchSize) {
       const slice = pending.slice(start, start + this.batchSize);
-      const denseList = await this._localDenseBatch(slice.map(item => item.text));
+      // 远程失败直接抛出，绝不降级成 512 维 n-gram 混入 1024 维 collection。
+      const denseList = this.isRemote
+        ? await this._callApiBatch(slice.map(item => item.text))
+        : await this._localDenseBatch(slice.map(item => item.text));
 
       if (denseList) {
         // 整批成功：sparse 仍是纯函数，逐条算即可
@@ -261,7 +289,8 @@ class EmbeddingService {
           const embedding = {
             dense: vector,
             sparse: this._localSparse(item.text),
-            model: 'BGE-small-zh:local-onnx',
+            model: this.isRemote ? this.model : 'BGE-small-zh:local-onnx',
+            provider: this.provider,
             dimensions: vector.length,
             degraded: false,
           };
@@ -269,7 +298,7 @@ class EmbeddingService {
           results[item.index] = embedding;
         });
       } else {
-        // 批次失败（模型缺失/形状异常）：回退逐条，逐条也会各自走 n-gram 降级
+        // 仅本地批次失败允许回退逐条，逐条也会各自走 n-gram 降级
         for (const item of slice) {
           const embedding = await this._localHybridEmbed(item.text);
           this._cacheSet(item.cacheKey, embedding);
@@ -279,6 +308,83 @@ class EmbeddingService {
     }
 
     return results;
+  }
+
+  /** 远程 dense + 本地 sparse；远程异常必须显式失败，禁止跨维度 n-gram 降级 */
+  async _remoteHybridEmbed(text) {
+    const [dense] = await this._callApiBatch([text]);
+    return {
+      dense,
+      sparse: this._localSparse(text),
+      model: this.model,
+      provider: this.provider,
+      dimensions: dense.length,
+      degraded: false,
+    };
+  }
+
+  /**
+   * OpenAI-compatible 批量 Embedding 请求。
+   * 按响应里的 index 还原输入顺序，并在写入 Qdrant 前严格校验维度。
+   */
+  async _callApiBatch(texts) {
+    if (!Array.isArray(texts) || texts.length === 0) return [];
+    _modelState = 'loading';
+
+    try {
+      if (!this.baseUrl || !this.apiKey) {
+        const error = new Error('远程 Embedding 未配置 EMBEDDING_BASE_URL / EMBEDDING_API_KEY');
+        error.code = 'EMBEDDING_REMOTE_NOT_CONFIGURED';
+        throw error;
+      }
+      if (typeof this.fetch !== 'function') throw new Error('当前 Node.js 运行时不支持 fetch');
+
+      const response = await this.fetch(`${this.baseUrl.replace(/\/+$/, '')}/embeddings`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ model: this.model, input: texts, encoding_format: 'float' }),
+        signal: globalThis.AbortSignal.timeout(this.timeoutMs),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const detail = payload?.error?.message || payload?.message || response.statusText || '未知错误';
+        const error = new Error(`Embedding API ${response.status}: ${String(detail).slice(0, 300)}`);
+        error.status = response.status;
+        throw error;
+      }
+      if (!Array.isArray(payload?.data) || payload.data.length !== texts.length) {
+        throw new Error(`Embedding API 返回数量异常：期望 ${texts.length}，实际 ${payload?.data?.length ?? 0}`);
+      }
+
+      const vectors = new Array(texts.length).fill(null);
+      for (let i = 0; i < payload.data.length; i++) {
+        const row = payload.data[i];
+        const index = Number.isInteger(row?.index) ? row.index : i;
+        const vector = row?.embedding;
+        if (index < 0 || index >= texts.length || !Array.isArray(vector)) {
+          throw new Error('Embedding API 返回结构异常：缺少有效 index / embedding');
+        }
+        if (vector.length !== this.dimensions || !vector.every(Number.isFinite)) {
+          throw new Error(`Embedding API 向量维度异常：期望 ${this.dimensions}，实际 ${vector.length}`);
+        }
+        vectors[index] = vector;
+      }
+      if (vectors.some(vector => vector === null)) throw new Error('Embedding API 返回 index 不完整或重复');
+
+      _modelState = 'loaded';
+      _modelLoadError = null;
+      return vectors;
+    } catch (err) {
+      _modelState = 'failed';
+      _modelLoadError = err.message;
+      _degradedEncodeCount += 1;
+      _lastDegradedAt = new Date().toISOString();
+      logEvent('warn', 'embedding_remote_request_failed', { model: this.model, error: err.message });
+      throw err;
+    }
   }
 
   /**
@@ -295,6 +401,7 @@ class EmbeddingService {
       dense,
       sparse: this._localSparse(text),
       model: degraded ? 'ngram-fallback' : 'BGE-small-zh:local-onnx',
+      provider: this.provider,
       dimensions: dense.length,
       degraded,
     };
@@ -546,13 +653,11 @@ class EmbeddingService {
   }
 
   /**
-   * 能力可用性：模型缺失时仍能产出 n-gram 向量，故恒为 true。
-   * 该信号被 memory 等调用方当作"能否产出向量"的门，改成 false 会让整条
-   * 记忆 embedding 被静默跳过，所以**不要**用它表达质量。
-   * 质量信号请读 getEmbeddingHealth()（降级计数）。
+   * 能力可用性：本地缺模型仍能产出 n-gram；远程则至少要求地址与 Key 完整。
+   * 上游可用性与降级质量请读 getEmbeddingHealth()。
    */
   get isAvailable() {
-    return true;
+    return !this.isRemote || Boolean(this.baseUrl && this.apiKey);
   }
 }
 

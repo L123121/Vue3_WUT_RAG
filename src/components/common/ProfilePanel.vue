@@ -68,7 +68,7 @@ const handleChangePassword = async () => {
   >
     <div class="flex items-center justify-between mb-3">
       <h3 class="text-sm font-bold text-slate-800 dark:text-gray-100">个人中心</h3>
-      <button @click="emit('close')" class="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-gray-200">关闭</button>
+      <button type="button" @click="emit('close')" class="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-gray-200">关闭</button>
     </div>
 
     <div class="flex items-center gap-4 p-3 rounded-lg bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700 mb-3">
@@ -95,28 +95,28 @@ const handleChangePassword = async () => {
       </div>
     </div>
 
-    <button @click="themeStore.toggleDarkMode()" class="w-full h-9 rounded-lg inline-flex items-center justify-center gap-2 text-sm border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors">
-      <Moon v-if="themeStore.darkMode" :size="14" />
-      <Sun v-else :size="14" />
+    <button type="button" @click="themeStore.toggleDarkMode()" class="w-full h-9 rounded-lg inline-flex items-center justify-center gap-2 text-sm border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors">
+      <Moon v-if="themeStore.darkMode" :size="14" aria-hidden="true" />
+      <Sun v-else :size="14" aria-hidden="true" />
       <span>{{ themeStore.darkMode ? '夜间模式' : '日间模式' }}</span>
     </button>
 
     <div class="mt-3">
-      <button v-if="!showChangePassword" @click="showChangePassword = true" class="w-full h-9 rounded-lg inline-flex items-center justify-center gap-2 text-sm border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors">
-        <Lock :size="14" />
+      <button v-if="!showChangePassword" type="button" @click="showChangePassword = true" class="w-full h-9 rounded-lg inline-flex items-center justify-center gap-2 text-sm border border-slate-200 dark:border-gray-700 bg-slate-50 dark:bg-gray-800 text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors">
+        <Lock :size="14" aria-hidden="true" />
         <span>修改密码</span>
       </button>
 
       <div v-else class="space-y-2 p-3 rounded-lg bg-slate-50 dark:bg-gray-800/60 border border-slate-200 dark:border-gray-700">
-        <input v-model="currentPassword" type="password" class="block w-full h-8 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 text-xs text-slate-900 dark:text-gray-100 placeholder-slate-400 outline-none focus:border-wut-500" placeholder="当前密码" />
-        <input v-model="newPassword" type="password" class="block w-full h-8 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 text-xs text-slate-900 dark:text-gray-100 placeholder-slate-400 outline-none focus:border-wut-500" placeholder="新密码（8 位以上，含字母和数字）" />
-        <input v-model="confirmPassword" type="password" class="block w-full h-8 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 text-xs text-slate-900 dark:text-gray-100 placeholder-slate-400 outline-none focus:border-wut-500" placeholder="确认新密码" />
+        <input v-model="currentPassword" type="password" aria-label="当前密码" autocomplete="current-password" class="block w-full h-8 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 text-xs text-slate-900 dark:text-gray-100 placeholder-slate-400 outline-none focus:border-wut-500" placeholder="当前密码" />
+        <input v-model="newPassword" type="password" aria-label="新密码（8 位以上，含字母和数字）" autocomplete="new-password" class="block w-full h-8 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 text-xs text-slate-900 dark:text-gray-100 placeholder-slate-400 outline-none focus:border-wut-500" placeholder="新密码（8 位以上，含字母和数字）" />
+        <input v-model="confirmPassword" type="password" aria-label="确认新密码" autocomplete="new-password" class="block w-full h-8 rounded-md border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 text-xs text-slate-900 dark:text-gray-100 placeholder-slate-400 outline-none focus:border-wut-500" placeholder="确认新密码" />
         <div class="flex gap-2">
-          <button @click="handleChangePassword" :disabled="changePasswordLoading" class="flex-1 h-7 rounded-md text-xs font-medium bg-wut-600 text-white hover:bg-wut-700 transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1">
-            <Loader2 v-if="changePasswordLoading" class="h-3 w-3 animate-spin" />
+          <button type="button" @click="handleChangePassword" :disabled="changePasswordLoading" class="flex-1 h-7 rounded-md text-xs font-medium bg-wut-600 text-white hover:bg-wut-700 transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1">
+            <Loader2 v-if="changePasswordLoading" aria-hidden="true" class="h-3 w-3 animate-spin" />
             <span>{{ changePasswordLoading ? '修改中...' : '确认' }}</span>
           </button>
-          <button @click="resetPasswordForm" class="h-7 px-3 rounded-md text-xs border border-slate-200 dark:border-gray-700 text-slate-600 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors">取消</button>
+          <button type="button" @click="resetPasswordForm" class="h-7 px-3 rounded-md text-xs border border-slate-200 dark:border-gray-700 text-slate-600 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors">取消</button>
         </div>
       </div>
     </div>

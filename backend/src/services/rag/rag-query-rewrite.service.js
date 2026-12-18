@@ -59,7 +59,7 @@ function hashHistory(messages) {
  * @param {Object} aiService - 提供 getCompletion 的 AI 服务实例
  * @returns {Promise<string|null>} 改写后的 query，失败返回 null
  */
-async function rewriteQuery(query, history, aiService) {
+async function rewriteQuery(query, history, aiService, options = {}) {
   if (!history || history.length === 0) return null;
 
   // 缓存拦截：同 query + 最近 6 条历史窗口时直接返回
@@ -93,7 +93,12 @@ ${historyText}
 补全后的问题：`;
 
   try {
-    const result = await aiService.getCompletion(prompt, [], { timeout: 5000, retries: 1 });
+    const result = await aiService.getCompletion(prompt, [], {
+      timeout: 5000,
+      retries: 1,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.traceId ? { traceId: options.traceId } : {}),
+    });
     const rewritten = (result.content || '').trim().replace(/^["「『]|["」』]$/g, '');
     if (!rewritten || rewritten.length < 2) return null;
     // 防止改写后和原文一模一样（LLM 偷懒）
@@ -109,6 +114,7 @@ ${historyText}
     logEvent('info', 'rag_query_rewrite_applied', { query, rewritten });
     return rewritten;
   } catch (err) {
+    if (err.name === 'AbortError' || options.signal?.aborted) throw err;
     logEvent('warn', 'rag_query_rewrite_failed', { error: err.message });
     return null;
   }
@@ -128,7 +134,7 @@ ${historyText}
  * @param {Object} aiService - 提供 getCompletion 的 AI 服务实例
  * @returns {Promise<string|null>} 假设文档文本，失败返回 null
  */
-async function generateHydeDocument(query, aiService) {
+async function generateHydeDocument(query, aiService, options = {}) {
   const q = String(query || '').trim();
   if (!q) return null;
 
@@ -150,7 +156,12 @@ async function generateHydeDocument(query, aiService) {
 假设性回答：`;
 
   try {
-    const result = await aiService.getCompletion(prompt, [], { timeout: 5000, retries: 1 });
+    const result = await aiService.getCompletion(prompt, [], {
+      timeout: 5000,
+      retries: 1,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.traceId ? { traceId: options.traceId } : {}),
+    });
     const doc = (result.content || '').trim().replace(/^["「『]|["」』]$/g, '');
     // 过短（生成失败）或过长（跑偏成多段）都视为无效
     if (doc.length < 30 || doc.length > 600) return null;
@@ -159,6 +170,7 @@ async function generateHydeDocument(query, aiService) {
     logEvent('info', 'rag_hyde_generated', { query: q, docChars: doc.length });
     return doc;
   } catch (err) {
+    if (err.name === 'AbortError' || options.signal?.aborted) throw err;
     logEvent('warn', 'rag_hyde_failed', { error: err.message });
     return null;
   }
@@ -177,7 +189,7 @@ async function generateHydeDocument(query, aiService) {
  * @param {Object} aiService - 提供 getCompletion 的 AI 服务实例
  * @returns {Promise<string|null>} 上位问题，失败或无需抽象返回 null
  */
-async function generateStepBackQuery(query, aiService) {
+async function generateStepBackQuery(query, aiService, options = {}) {
   const q = String(query || '').trim();
   if (!q) return null;
   // 已经很宽泛的短问题没有退步空间
@@ -201,7 +213,12 @@ async function generateStepBackQuery(query, aiService) {
 上位问题：`;
 
   try {
-    const result = await aiService.getCompletion(prompt, [], { timeout: 5000, retries: 1 });
+    const result = await aiService.getCompletion(prompt, [], {
+      timeout: 5000,
+      retries: 1,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.traceId ? { traceId: options.traceId } : {}),
+    });
     const stepped = (result.content || '').trim().replace(/^["「『]|["」』]$/g, '');
     if (!stepped || stepped.length < 4) return null;
     // 与原问题相同说明无需抽象，不值得多一路检索
@@ -211,6 +228,7 @@ async function generateStepBackQuery(query, aiService) {
     logEvent('info', 'rag_stepback_generated', { query: q, stepped });
     return stepped;
   } catch (err) {
+    if (err.name === 'AbortError' || options.signal?.aborted) throw err;
     logEvent('warn', 'rag_stepback_failed', { error: err.message });
     return null;
   }

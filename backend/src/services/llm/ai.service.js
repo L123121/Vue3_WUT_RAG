@@ -10,6 +10,7 @@ const costBudget = require('./cost-budget.service');
 const {
   RequestQueue,
   llmQueue,
+  backgroundQueue,
   QueueOverflowError,
   QueueWaitTimeoutError,
 } = require('./llm-request-queue.service');
@@ -25,6 +26,9 @@ const {
   assembleToolCalls,
   parseSseStream,
 } = require('./llm-stream-parser.service');
+
+// 单次 LLM 调用（含重试与主备切换）的总时限：未设置时 120s，防止 60s×3×2 的叠加放大
+const AI_TOTAL_TIMEOUT_MS = Math.max(10000, Number.parseInt(process.env.AI_TOTAL_TIMEOUT_MS, 10) || 120000);
 
 // ==================== AI 服务 ====================
 
@@ -109,8 +113,14 @@ class AiService {
     };
   }
 
-  _buildMessages(message, history = []) {
-    return buildHistoryMessages(message, history);
+  _buildMessages(message, history = [], opts = {}) {
+    const messages = buildHistoryMessages(message, history);
+    // 显式系统指令单独成 system 消息：与参考资料/问题拆分后，
+    // 上下文边界不会因为单条消息过长而连指令带问题一起截断
+    if (opts.systemPrompt) {
+      return [{ role: 'system', content: String(opts.systemPrompt) }, ...messages];
+    }
+    return messages;
   }
 
   _boundMessages(messages = []) {
@@ -139,8 +149,9 @@ class AiService {
     // 滚动摘要：先压缩 history，再进队列
     const compacted = await this._compactHistory(history);
 
-    const release = await llmQueue.acquire(opts.signal);
-    logEvent('info', 'ai_queue_slot_acquired', { pending: llmQueue.pending, running: llmQueue.running });
+    const queue = this._queueFor(opts);
+    const release = await queue.acquire(opts.signal);
+    logEvent('info', 'ai_queue_slot_acquired', { pending: queue.pending, running: queue.running, background: queue === backgroundQueue });
     try {
       const result = await this._doGetCompletion(message, compacted, opts);
       costBudget.addUsage(result.usage);
@@ -150,14 +161,31 @@ class AiService {
     }
   }
 
+  /** 后台增强任务走独立低优先级队列，避免挤占交互式请求的并发槽位 */
+  _queueFor(opts = {}) {
+    return opts.queue === 'background' ? backgroundQueue : llmQueue;
+  }
+
+  /** 解析单次 LLM 调用的总 deadline（含重试/主备切换） */
+  _deadlineFor(opts = {}) {
+    const explicit = Number(opts.deadlineAt);
+    if (Number.isFinite(explicit) && explicit > Date.now()) return explicit;
+    const total = Number(opts.totalTimeoutMs);
+    return Date.now() + (Number.isFinite(total) && total > 0 ? total : AI_TOTAL_TIMEOUT_MS);
+  }
+
   async _doGetCompletion(message, history = [], opts = {}) {
+    const deadlineAt = this._deadlineFor(opts);
+    const attemptOpts = { ...opts, deadlineAt };
     // 先尝试主 provider
     try {
-      return await this._requestProvider(this.primary, message, history, opts);
+      return await this._requestProvider(this.primary, message, history, attemptOpts);
     } catch (err) {
       if (err.name === 'AbortError' || opts.signal?.aborted || !this.fallback) throw err;
+      // 总预算已耗尽：切备用只会继续拉长请求，直接失败
+      if (Date.now() >= deadlineAt) throw err;
       logEvent('warn', 'ai_primary_provider_failed_switch', { error: err.message });
-      return await this._requestProvider(this.fallback, message, history, opts);
+      return await this._requestProvider(this.fallback, message, history, attemptOpts);
     }
   }
 
@@ -171,7 +199,7 @@ class AiService {
       const path = provider.anthropicMode ? '/v1/messages' : '/v2/chat/completions';
       const payload = {
         model: provider.model,
-        messages: this._boundMessages(opts.messages || this._buildMessages(message, history)),
+        messages: this._boundMessages(opts.messages || this._buildMessages(message, history, opts)),
         max_tokens: provider.maxTokens,
         temperature: provider.temperature,
         stream: false,
@@ -190,6 +218,11 @@ class AiService {
       // 支持调用方覆盖超时时间和重试次数
       if (opts.timeout) options.timeout = opts.timeout;
       if (opts.retries !== undefined) options.retries = opts.retries;
+      if (opts.deadlineAt) {
+        const remaining = Math.max(1, opts.deadlineAt - Date.now());
+        options.timeout = Math.min(options.timeout, remaining);
+        options.deadlineAt = opts.deadlineAt;
+      }
 
       logEvent('info', 'ai_request', { host: options.hostname, path: options.path, model: provider.model, bodyLen: body.length, tools: payload.tools?.length || 0 });
 
@@ -254,8 +287,9 @@ class AiService {
     }
 
     // 排队等待 LLM 槽位，整个流式过程占用一个槽位
-    const release = await llmQueue.acquire(opts.signal);
-    logEvent('info', 'ai_stream_queue_slot_acquired', { pending: llmQueue.pending, running: llmQueue.running });
+    const queue = this._queueFor(opts);
+    const release = await queue.acquire(opts.signal);
+    logEvent('info', 'ai_stream_queue_slot_acquired', { pending: queue.pending, running: queue.running, background: queue === backgroundQueue });
 
     try {
       for await (const chunk of this._doGetCompletionStream(message, compacted, opts)) {
@@ -268,11 +302,13 @@ class AiService {
   }
 
   async *_doGetCompletionStream(message, history = [], opts = {}) {
+    const deadlineAt = this._deadlineFor(opts);
+    const attemptOpts = { ...opts, deadlineAt };
     // 主 provider 连接建立前失败时，可切换到备用 provider
     if (this.fallback) {
       const streamed = { any: false };
       try {
-        for await (const chunk of this._streamProvider(this.primary, message, history, opts)) {
+        for await (const chunk of this._streamProvider(this.primary, message, history, attemptOpts)) {
           if (chunk.content) streamed.any = true;
           yield chunk;
         }
@@ -286,17 +322,18 @@ class AiService {
           logEvent('warn', 'ai_stream_midway_failure_no_fallback', { error: err.message });
           throw err;
         }
+        if (Date.now() >= deadlineAt) throw err;
         logEvent('warn', 'ai_stream_primary_failed_switch', { error: err.message });
       }
       // 主 provider 失败，尝试备用
-      yield* this._streamProvider(this.fallback, message, history, opts);
+      yield* this._streamProvider(this.fallback, message, history, attemptOpts);
     } else {
-      yield* this._streamProvider(this.primary, message, history, opts);
+      yield* this._streamProvider(this.primary, message, history, attemptOpts);
     }
   }
 
   _buildStreamPayload(provider, message, history, opts = {}) {
-    return buildStreamPayload(provider, this._boundMessages(opts.messages || this._buildMessages(message, history)), opts);
+    return buildStreamPayload(provider, this._boundMessages(opts.messages || this._buildMessages(message, history, opts)), opts);
   }
 
   async *_streamProvider(provider, message, history, opts = {}) {
@@ -305,6 +342,13 @@ class AiService {
     const body = JSON.stringify(payload);
     const options = this._buildOptions(path, provider);
     options.headers['Content-Length'] = Buffer.byteLength(body, 'utf8');
+    if (opts.timeout) options.timeout = opts.timeout;
+    if (opts.retries !== undefined) options.retries = opts.retries;
+    if (opts.deadlineAt) {
+      const remaining = Math.max(1, opts.deadlineAt - Date.now());
+      options.timeout = Math.min(options.timeout, remaining);
+      options.deadlineAt = opts.deadlineAt;
+    }
 
     const streamStart = Date.now();
     logEvent('info', 'ai_stream_request', { host: options.hostname, path: options.path, model: provider.model, bodyLen: body.length, tools: payload.tools?.length || 0 });
@@ -334,7 +378,7 @@ class AiService {
     }
 
     try {
-      yield* this._parseStream(res, provider, opts, llmSpan);
+      yield* this._parseStream(res, provider, opts, llmSpan, streamStart);
       metrics.recordLatency('ai', Date.now() - streamStart);
       endLlmSpan(llmSpan);
     } catch (err) {
@@ -343,8 +387,8 @@ class AiService {
     }
   }
 
-  async *_parseStream(res, provider, opts = {}, llmSpan = null) {
-    yield* parseSseStream(res, provider, opts, llmSpan, (map, has, needs) => this._assembleToolCalls(map, has, needs));
+  async *_parseStream(res, provider, opts = {}, llmSpan = null, startedAt = 0) {
+    yield* parseSseStream(res, provider, opts, llmSpan, (map, has, needs) => this._assembleToolCalls(map, has, needs), startedAt);
   }
 
   /**
