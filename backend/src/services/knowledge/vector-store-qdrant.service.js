@@ -61,6 +61,7 @@ class QdrantVectorStore {
     this._pointCount = 0;
     this._idMap = new Map(); // hash → originalId，用于碰撞探测
     this._dimensionMismatch = null; // 现有 collection 维度与配置不一致（配置错误不自动重连）
+    this._connectToken = 0; // 连接尝试世代号：并发连接只允许最新世代提交状态（见 _connect）
 
     this._connect();
   }
@@ -85,12 +86,18 @@ class QdrantVectorStore {
   }
 
   async _connect() {
+    // 连接尝试用世代号隔离：构造函数的自动连接与 resetCollection 的重连可能并发，
+    // 二者若共享 this._client，落败一方会把胜出方刚建的 client 置空或反写状态
+    // （表现为紧随其后的 addChunks 报 "Qdrant not initialized"）。
+    // 规则：本世代用局部 client 完成全部探测；只有仍是「最新世代」才提交状态，
+    // 失败路径也不得回滚更新世代已写入的状态。
+    const token = ++this._connectToken;
+    const client = this._createClient();
     try {
-      this._client = this._createClient();
-      const { exists } = await this._client.collectionExists(this.collectionName);
+      const { exists } = await client.collectionExists(this.collectionName);
       if (!exists) {
         const quantization = this._quantizationConfig();
-        await this._client.createCollection(this.collectionName, {
+        await client.createCollection(this.collectionName, {
           vectors: {
             dense: { size: this.denseDim, distance: 'Cosine', on_disk: false },
           },
@@ -106,20 +113,22 @@ class QdrantVectorStore {
         });
       } else {
         logEvent('info', 'vector_store_collection_connected', { collection: this.collectionName });
-        await this._validateCollectionDimension();
+        await this._validateCollectionDimension(client);
         // 已存在的 collection 补配量化：新写入的点开始量化，存量点需重建后全量生效
         if (this.quantization === 'int8') {
           try {
-            await this._client.updateCollection(this.collectionName, { quantization_config: this._quantizationConfig() });
+            await client.updateCollection(this.collectionName, { quantization_config: this._quantizationConfig() });
             logEvent('info', 'vector_store_quantization_enabled_existing', { message: '已为现有 collection 开启 int8 量化（存量向量需重建后全量生效）' });
           } catch (err) {
             logEvent('warn', 'vector_store_quantization_enable_failed', { message: '开启量化失败(忽略)', error: err.message });
           }
         }
       }
-      await this._ensurePayloadIndexes();
-      const count = await this._client.count(this.collectionName, { exact: true });
+      await this._ensurePayloadIndexes(client);
+      const count = await client.count(this.collectionName, { exact: true });
+      if (token !== this._connectToken) return; // 已被更新的连接尝试取代：不提交状态
       this._pointCount = count.count || 0;
+      this._client = client;
       const wasReconnect = this._hasConnected === true;
       this._connected = true;
       this._hasConnected = true;
@@ -136,6 +145,11 @@ class QdrantVectorStore {
       // 启动时 Qdrant 不可用→恢复后空库会一直静默返回空结果直到重启）
       if (wasReconnect && this._documentProvider) void this.ensureReady();
     } catch (err) {
+      // 已被更新的连接尝试取代：静默退出，不写任何状态（尤其是不能置空 _client）
+      if (token !== this._connectToken) {
+        logEvent('info', 'vector_store_connect_superseded', { collection: this.collectionName, error: err.message });
+        return;
+      }
       // 维度不匹配是配置错误（换了 Embedding 模型却没换 collection），重连无法自愈：
       // 标记不健康并交由 /api/ready 拦截，不再安排后台重连刷日志
       if (err.code === 'VECTOR_DIMENSION_MISMATCH') {
@@ -164,10 +178,10 @@ class QdrantVectorStore {
    * 切换远程 bge-m3（1024 维）却复用旧 512 维集合时，给出明确配置错误，
    * 而不是等到首次 upsert/search 才收到 Qdrant 的晦涩报错。
    */
-  async _validateCollectionDimension() {
-    if (!this._client || typeof this._client.getCollection !== 'function') return;
+  async _validateCollectionDimension(client = this._client) {
+    if (!client || typeof client.getCollection !== 'function') return;
     try {
-      const info = await this._client.getCollection(this.collectionName);
+      const info = await client.getCollection(this.collectionName);
       const vectors = info?.config?.params?.vectors;
       let actualDim = null;
       if (vectors && typeof vectors === 'object') {
@@ -215,11 +229,11 @@ class QdrantVectorStore {
    * 为 docId/category 创建关键词 payload 索引（幂等，已存在时跳过）
    * 元数据过滤（category 自动推断 / deleteByDocId）走索引，避免全量扫描
    */
-  async _ensurePayloadIndexes() {
-    if (!this._client || !this.payloadIndexEnabled) return;
+  async _ensurePayloadIndexes(client = this._client) {
+    if (!client || !this.payloadIndexEnabled) return;
     for (const field of ['docId', 'category']) {
       try {
-        await this._client.createPayloadIndex(this.collectionName, {
+        await client.createPayloadIndex(this.collectionName, {
           field_name: field,
           field_schema: 'keyword',
           wait: true,
@@ -542,17 +556,25 @@ class QdrantVectorStore {
   }
 
   async resetCollection() {
-    if (!this._client) return;
-    try {
-      await this._client.deleteCollection(this.collectionName);
-      logEvent('info', 'vector_store_collection_deleted', { collection: this.collectionName });
-    } catch (err) {
-      logEvent('warn', 'vector_store_collection_delete_failed', { error: err.message });
+    // 先等在飞的首次连接尘埃落定：它可能仍在探测「旧集合」，
+    // 直接在它眼皮底下删集合，会让它随后以 Not Found 失败并在旧实现里把 _client 置空。
+    await this._waitConnected();
+    // 作废任何仍在进行的连接尝试，避免其基于旧集合的探测结果回写状态
+    this._connectToken++;
+    const client = this._client;
+    if (client) {
+      try {
+        await client.deleteCollection(this.collectionName);
+        logEvent('info', 'vector_store_collection_deleted', { collection: this.collectionName });
+      } catch (err) {
+        logEvent('warn', 'vector_store_collection_delete_failed', { error: err.message });
+      }
     }
     this._pointCount = 0;
     this._idMap.clear();
     this._ready = false;
     this._client = null;
+    // 即使此前连接失败（_client 为空）也继续：重建入口需要确保集合可用
     await this._connect();
   }
 

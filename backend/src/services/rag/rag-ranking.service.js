@@ -72,13 +72,35 @@ function adaptiveTruncate(candidates, maxCount, query, overrides = {}, resolveTy
   const cliffGap = overrides.rerankDropoff ?? 0.05;
   const sorted = [...candidates].sort((left, right) => (right._rerankScore || 0) - (left._rerankScore || 0));
 
+  // 断崖检测（2026-12-19 修正）：默认取曲线上**最大**落差处（knee），而非第一处超过阈值的落差。
+  //
+  // 旧实现 `gap > cliffGap` 命中即 break：分数平台型分布（如 0.91 / 0.82 / 0.82 / 0.78 / 0.73 …）
+  // 会在第一处小波动就截断，把仍然高置信度的事实段落整体切掉——本地实测「图书馆开放时间」
+  // 问题里含 "7:30-22:30" 的父段 rerank 0.7277 排第 5，仅因 #1→#2 落差 0.0884 > 0.05，
+  // 上下文只剩 2 段（座位预约 + 校园手册），答案原文根本没进 prompt。
+  // knee 模式下阈值仍是必要条件（只放大阈值以上的落差），因此保留数恒 ≥ 旧实现，
+  // 不会比旧行为更激进；`RAG_CLIFF_MODE=first` 可回退历史行为。
+  const cliffMode = overrides.cliffMode ?? 'knee';
   let cliffCutoff = sorted.length;
-  for (let index = 1; index < sorted.length; index++) {
-    const gap = (sorted[index - 1]._rerankScore || 0) - (sorted[index]._rerankScore || 0);
-    if (gap > cliffGap) {
-      cliffCutoff = index;
-      break;
+  if (cliffMode === 'first') {
+    for (let index = 1; index < sorted.length; index++) {
+      const gap = (sorted[index - 1]._rerankScore || 0) - (sorted[index]._rerankScore || 0);
+      if (gap > cliffGap) {
+        cliffCutoff = index;
+        break;
+      }
     }
+  } else {
+    let bestIndex = -1;
+    let bestGap = cliffGap;
+    for (let index = 1; index < sorted.length; index++) {
+      const gap = (sorted[index - 1]._rerankScore || 0) - (sorted[index]._rerankScore || 0);
+      if (gap > bestGap) {
+        bestGap = gap;
+        bestIndex = index;
+      }
+    }
+    if (bestIndex >= 0) cliffCutoff = bestIndex;
   }
 
   const topScore = sorted[0]._rerankScore || 0;

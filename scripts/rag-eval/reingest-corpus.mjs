@@ -113,13 +113,33 @@ async function deleteDocument(id) {
   const response = await apiFetch(`/api/rag/documents/${id}`, { method: 'DELETE' });
   if (!response.ok) {
     const text = await response.text();
+    // 404/文档不存在 视为已删除：摄入循环里"先删旧档"之后，prune 再删同一批 id 必然如此
+    // （此前这里报 500，把一次成功的清理显示成 30 条失败，2026-12-19 实踩）
+    if (response.status === 404 || text.includes('文档不存在')) return { alreadyGone: true };
     throw new Error(`删除失败 ${response.status}: ${text.substring(0, 150)}`);
   }
+  return { alreadyGone: false };
 }
 
+/**
+ * 上传时的 MIME 类型：必须显式给出，否则 multipart 里是 application/octet-stream。
+ * 后端白名单曾只认 application/pdf（.md/.pptx/.docx 因白名单含 octet-stream 而侥幸通过），
+ * 表现为"同一批语料只有 PDF 上传 400"（2026-12-19）。后端已放宽，这里仍显式带上真实类型，
+ * 不依赖服务端的宽容度。
+ */
+const MIME_BY_EXTENSION = {
+  '.md': 'text/markdown',
+  '.txt': 'text/plain',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
 async function uploadFile(filePath, title, category) {
+  const contentType = MIME_BY_EXTENSION[extname(filePath).toLowerCase()] || 'application/octet-stream';
   const form = new FormData();
-  form.append('file', new Blob([readFileSync(filePath)]), basename(filePath));
+  form.append('file', new Blob([readFileSync(filePath)], { type: contentType }), basename(filePath));
   form.append('title', title);
   form.append('category', category);
   const response = await apiFetch('/api/rag/documents/upload', { method: 'POST', body: form });
@@ -220,8 +240,12 @@ async function main() {
   if (PRUNE) {
     for (const d of outOfManifest) {
       try {
-        await deleteDocument(d.id);
-        console.log(`  🗑 清单外: ${d.id}（${d.title}）`);
+        const { alreadyGone } = await deleteDocument(d.id);
+        if (alreadyGone) {
+          console.log(`  · 清单外已不存在（摄入阶段已删）: ${d.id}（${d.title}）`);
+        } else {
+          console.log(`  🗑 清单外: ${d.id}（${d.title}）`);
+        }
       } catch (err) {
         console.error(`  ❌ 清单外删除失败 ${d.id}: ${err.message}`);
         failures.push({ title: d.title, error: err.message });

@@ -483,4 +483,76 @@ describe('QdrantVectorStore', () => {
     await broken.ensureReady();
     expect(broken._readyChecked).toBe(true);
   });
+
+  it('并发连接中落败的一次不得置空谁胜出的 client（世代号隔离）', async () => {
+    // 真实事故（2026-12-19 本地全量重建）：新进程构造函数的 _connect 仍卡在探测旧集合上
+    // （createPayloadIndex wait=true 较慢），resetCollection 已删掉集合并发起重连；
+    // 旧那次随后以 "Not Found" 失败，把共享的 this._client 置空 →
+    // 重连那次的 count() 报 "Cannot read properties of null" → 随后 addChunks 报 "Qdrant not initialized"。
+    // 修法：每次连接带世代号，用局部 client 完成探测，仅最新世代可提交状态；落败者不得回滚。
+    const Cls = getQdrantStore();
+    const okClient = makeFakeClient();
+    const staleClient = makeFakeClient();
+    const freshClient = makeFakeClient();
+
+    let releaseStale;
+    const staleGate = new Promise((resolve) => { releaseStale = resolve; });
+    // 迟到的旧连接：探测都成功，最后一步 count 卡住后失败
+    staleClient.count.mockImplementation(async () => {
+      await staleGate;
+      throw Object.assign(new Error('Not Found'), { status: 404 });
+    });
+
+    let created = 0;
+    vi.spyOn(Cls.prototype, '_createClient').mockImplementation(() => {
+      created += 1;
+      if (created === 1) return okClient;     // 构造期连接：正常完成
+      if (created === 2) return staleClient;  // 并发中迟到的旧连接
+      return freshClient;                     // 胜出的新连接
+    });
+
+    const store = new Cls();
+    await waitReady(store);
+
+    const stalePromise = store._connect();    // 并发尝试 A（将被闸到 B 之后失败）
+    const freshPromise = store._connect();    // 并发尝试 B（后发，胜出）
+    await freshPromise;
+    await waitReady(store);
+
+    releaseStale();                            // 放行 A，让它走完失败路径
+    await stalePromise;
+    await new Promise((r) => setTimeout(r, 10));
+
+    // A 的失败不得清空 B 已提交的 client，也不得把状态改为断开
+    expect(store._client).toBe(freshClient);
+    expect(store._connected).toBe(true);
+    expect(store._ready).toBe(true);
+    // 落败的连接不得提交自己的状态（成功路径同样要检查世代号）
+    expect(store._pointCount).toBe(0);
+    // 关键：重建期间必须能写入（真实事故里这里抛 "Qdrant not initialized"）
+    await store.addChunks(
+      ['race_sent_0'],
+      [{ dense: [1, 0, 0], sparse: { 100: 1 } }],
+      ['重建期间的子块'],
+      [{ docId: 'race', parentId: 'race_para_0', parentIdx: 0, parentText: '段落', title: '重建文档', category: '教务', chunkIndex: 0 }],
+    );
+    expect(freshClient.upsert).toHaveBeenCalled();
+  });
+
+  it('resetCollection 在首次连接尚未提交时会等待，而不是静默跳过', async () => {
+    // 若直接早退（旧实现的 `if (!this._client) return`），重建会写进未重置的旧集合，
+    // 残留的坏向量继续参与检索 —— 静默失效比报错更糟。
+    const Cls = getQdrantStore();
+    const client = makeFakeClient();
+    vi.spyOn(Cls.prototype, '_createClient').mockReturnValue(client);
+    const store = new Cls();
+
+    const resetPromise = store.resetCollection();
+    await resetPromise;    // 内部先 _waitConnected（等构造期连接完成）才删集合
+    await waitReady(store);
+
+    expect(client.deleteCollection).toHaveBeenCalledWith('wuli_elf_chunks');
+    expect(store._client).toBe(client);
+    expect(store._ready).toBe(true);
+  });
 });

@@ -576,6 +576,22 @@ chat.store（聚合层）→ 页面统一接口
 - 实测：`aiService` 非流式 5.1s / 流式 3.1s（27 chunk）；**`rag-pipeline.e2e` 6/6 通过**（此前长期 5 失败）；后端全量 **98 文件 / 890 用例全部通过**（项目首次后端全量零失败）
 - 测试：新增 `http-client-protocol.test.js`(3：http 非流式 / http 流式 / 未声明协议保持 https)；前端 245 用例、`lint:check`、`typecheck` 通过
 
+**43. 本地环境重建 + 检索链路五处缺陷修复（2026-12-19）**
+
+- 背景：阿里云 ECS 到期、生产归零，改在本机重建可跑的开发/验证环境（Qdrant + 后端 + Magpie LLM）。重建过程中暴露出五个真实缺陷，其中断崖口径直接决定端到端能不能答对
+- ① WSL Qdrant（版本锁定 1.12.5，1.13+ on_disk 格式不兼容）：`on_disk_payload` 的 mmap 在 `/mnt/d`（9p 文件系统）上不可靠 → 存储复制到 WSL 原生 FS 后启动；Windows 侧 `netsh interface ipv4 show excludedportrange` 显示 **2928-3027 被保留（含 3000）→ 后端 EACCES**，改 `PORT=3600` 并让 vite 代理可配（`VITE_API_PROXY_TARGET`）；curl 本机地址要加 `--noproxy '*'`（Clash 的 `HTTP_PROXY` 会把 localhost 请求也发给代理，表现为"端口没监听/502"的假象）
+- ② 并发连接竞态（全量重建时踩到）：构造函数的惰性 `_connect` 与 `resetCollection` 并发 → 旧连接在集合被删后收到 Not Found 并把 `_client` 置空，新连接随后撞上 null（`Qdrant not initialized`）。修复：`_connectToken` **世代号隔离**——落败的连接尝试只能记 `vector_store_connect_superseded`，不得回写/清空胜出者的 client；`resetCollection` 改为先 `_waitConnected` 等首次连接尘埃落定，再作废在飞尝试，删集合后即使 `_client` 为空也继续 `_connect`（否则会静默写进"没被重置"的集合）。回归 2 例
+- ③ ONNX 权重变体静默降级（reranker 分数全 0 的根因）：加载器固定 `dtype:'q8'`（`onnx/model_quantized.onnx`），而缓存里只有 `model_uint8.onnx` → 加载失败 → 静默回退"原始排序"（健康检查仍报 enabled）。新增 `utils/onnx-model-variant.js` 按缓存中**实际存在**的权重文件选 dtype（`RERANKER_DTYPE`/`EMBEDDING_DTYPE` 可覆盖，回退时 log `reranker_model_variant_selected`），无任何变体时仍按请求 dtype 交由加载器如实报错。修复后 rerank 分数恢复（0.818/0.806/0.758）。⚠️ 这是第 22 轮"模型缺失=静默降级"的同类第三次：**缺的不是模型，是"按实际变体选 dtype"这一步**
+- ④ 索引零向量（重建时发现）：切本地 bge-small-zh（远程 bge-m3 打满限流 429）全量重建 7642 chunks/214s 后，抽查稠密向量**维度全非零、平方和 1.0**；此前索引里的稠密向量全是零（稠密通道形同虚设，检索退化成纯关键词）。**入库/重建后应抽查向量非零**
+- ⑤ 断崖口径（本轮核心质量修复）：`_adaptiveTruncate` 原取**第一处** `gap > 0.05` 即 `break`。本地实测「图书馆开放时间」：rerank 序列 0.9095 / 0.8211 / 0.8211 / 0.7777 / **0.7277（★含 7:30-22:30）** / 0.5627 …，#1→#2 落差 0.0884 命中阈值 → 截断到 **2 段/762 字**，答案原文根本没进 prompt。改为 **knee**（取曲线上最大落差处截断；阈值仍是必要条件，故保留数**恒 ≥ 旧口径**，不会更激进），`RAG_CLIFF_MODE=first` 一键回退历史行为。修复后同题保留 6 段，回答给出**周一至周日 7:30—22:30**、24h 自习区、考试周延至 23:00（grounding 0.89）；食堂数/社团数/校训/离散数学等历史最弱的"学校概况类"也都能带引用作答
+- ⑥ 本地评测对齐：发现 `campus` 与《校园资料手册》`sourceRevision` 同哈希（同一文件重复入库），且本地文档 id 全为 UUID，与评测清单不符 → 跑第 26 轮 runbook `BACKEND_URL=... node scripts/rag-eval/reingest-corpus.mjs --write --prune`（29 篇按清单重建确定性 id，清掉 30 篇旧 UUID 档含重复副本）。**runbook 首次真跑暴露两个缺陷**：
+  - **PDF 上传 400「请上传文件」**：脚本 `new Blob([buf])` 不带 MIME → multipart 里是 `application/octet-stream`，而上传白名单 `.pdf` 只认 `application/pdf`（.md/.pptx/.docx 因白名单含 octet-stream 侥幸通过）→ 同一批语料只有 PDF 挂。修复：白名单 `.pdf` 放行 octet-stream（与其它文档口径一致）+ 脚本显式带真实 MIME（`MIME_BY_EXTENSION`）；顺带修可诊断性——multer `fileFilter` 的 `cb(null, false)` 是静默拒绝，此前一律回"请上传文件"，现把具体原因（类型不支持 / MIME 不符）挂 `req.uploadRejectionReason` 原样返回
+  - **删除已删文档 500**：`deleteDocument` 对不存在文档裸 `throw new Error('文档不存在')` → 全局处理器映射成 500"服务器内部错误"，把幂等删除的正常 404 报成服务故障。修复：抛错带 `statusCode: 404 + code: DOCUMENT_NOT_FOUND`；reingest 脚本对 404/文档不存在按"已删除"处理（摄入循环先删旧档后，prune 再删同 id 必然如此——此前把一次成功的清理显示成 30 条失败）
+- ⑥' 官方评测（对齐后本地首次有意义的一轮）：**Recall 92.2% / MRR 0.891 / nDCG@5 0.891 / HitRate 93.8%**（vs 历史生产最好 97.4/0.977/0.970/100%，差的主要是学校概况 86.4% 与 4 个 generation_refusal——后者多为 LLM 答了但规则判拒，与检索无关）；学校概况从历史最弱 48.5% 升至 86.4%，C01-C08 跨文档题 6/8 pass
+- ⑦ 测试环境"假失败"：本地 Qdrant + ONNX 可用后，`agent-tools` 的 retrieveOnly 真实链路从"快速失败"变成"真加载模型 + 真检索"（37s）→ 超过 30s 默认超时。该用例单独放宽 120s（CI 无 Qdrant 时依旧快速失败）；`campus-routes-scheduler` 在满载并行下偶发（两轮全量各失败一次且不同文件、单跑与重跑均通过），属既有时序敏感
+- 环境变量新增：`RAG_CLIFF_MODE`（默认 knee / `first` 回退），`config-snapshot` 与 `/api/config/effective` 增 `rag.cliffMode`
+- 测试：新增 `onnx-model-variant.test.js`(6)、`rag.adaptive-truncate` +2（含"图书馆事故"回归：first 保留 2 段、knee 保留 ≥5 段且含事实段）、`file-upload.security` +2（pdf octet-stream 放行 / buildUploadRejectionReason）、`document.service` +1（删除不存在文档抛 404 语义）；后端 **99 文件 / 901 用例**全绿，`lint:check` 通过
+- 冒烟：直连后端 `npm run smoke` 4/6（`/` 与 `/sandbox-runner.html` 是 nginx 提供的静态产物，后端不托管静态资源；经 nginx 或 `--require-csp` 时补测）
 
 ### ❌ 尝试但退回
 
@@ -682,6 +698,9 @@ RAG_RRF_K=10
 # RAG 参数
 RAG_VECTOR_TOP_K=50
 RAG_RERANK_TOP_K=10
+# 自适应截断的断崖检测口径（2026-12-19）：knee=曲线上最大落差处截断（默认）；
+# first=第一处超过 0.05 落差即截断（历史行为，会切掉仍高置信的事实段，仅回退用）
+RAG_CLIFF_MODE=knee
 RAG_MAX_CONTEXT_LENGTH=6000
 
 # 运行时引用校验（防幻觉兜底，2026-08-24）

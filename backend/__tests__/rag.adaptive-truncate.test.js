@@ -94,9 +94,30 @@ describe('RagService._adaptiveTruncate', () => {
     const candidates = [c('a', 0.60), c('b', 0.58), c('c', 0.55)];
     const defaultResult = rag._adaptiveTruncate(candidates, 10);
     expect(defaultResult.map(x => x.id)).toEqual(['a', 'b', 'c']);
-    // 覆盖 0.01：0.60→0.58 分差 0.02 触发断崖；断崖截断保留分界后的第一个 → ['a','b']
-    const tightResult = rag._adaptiveTruncate(candidates, 10, null, { rerankDropoff: 0.01 });
-    expect(tightResult.map(x => x.id)).toEqual(['a', 'b']);
+    // 覆盖 0.01（knee 口径）：两处落差 0.02 / 0.03 都过阈值，取最大的 0.03 处 → 仍全保留
+    const kneeTight = rag._adaptiveTruncate(candidates, 10, null, { rerankDropoff: 0.01 });
+    expect(kneeTight.map(x => x.id)).toEqual(['a', 'b', 'c']);
+    // 覆盖 0.01 + 历史 first 口径：第一处过阈值的落差（0.02，index 1）截断，保留分界后第一个 → ['a','b']
+    const firstTight = rag._adaptiveTruncate(candidates, 10, null, { rerankDropoff: 0.01, cliffMode: 'first' });
+    expect(firstTight.map(x => x.id)).toEqual(['a', 'b']);
+  });
+
+  it('断崖口径：knee 取最大落差处，first 取第一处超阈值落差（2026-12-19 图书馆事故回归）', () => {
+    // 真实 rerank 分数序列：含关键事实（开放时间 7:30-22:30）的父段 0.7277 排第 5，
+    // 旧 first 口径因 #1→#2 落差 0.0884 > 0.05 直接截断到 2 段，事实段从未进 prompt
+    const candidates = [
+      c('座位预约', 0.9095), c('校园手册-图书馆', 0.8211), c('校园手册-图书馆(重复)', 0.8211),
+      c('图书馆指南-标题', 0.7777), c('图书馆指南-开放时间', 0.7277),
+      c('体育场馆-标题', 0.5627), c('体育场馆-时间', 0.3134), c('校区分布', 0.2609),
+    ];
+    const firstResult = rag._adaptiveTruncate(candidates, 10, null, { cliffMode: 'first' });
+    expect(firstResult.map(x => x.id)).toEqual(['座位预约', '校园手册-图书馆']);
+    // knee：最大落差在 0.5627→0.3134（0.2493），保留 6 段，事实段在内
+    const kneeResult = rag._adaptiveTruncate(candidates, 10, '某类问题');
+    expect(kneeResult.map(x => x.id)).toContain('图书馆指南-开放时间');
+    expect(kneeResult.length).toBeGreaterThanOrEqual(5);
+    // knee 保留数恒 ≥ first（只放大阈值以上的落差，不会更激进）
+    expect(kneeResult.length).toBeGreaterThan(firstResult.length);
   });
 
   it('请求级覆盖：rerankTopK 硬上限优先于类型配置', () => {

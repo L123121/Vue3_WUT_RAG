@@ -18,6 +18,7 @@ const config = require('../../config');
 const MODEL_NAME = 'Xenova/bge-reranker-base';
 const MODEL_CACHE_DIR = config.embedding?.cacheDir || path.resolve(__dirname, '../../../../.model-cache');
 const { QueryCache } = require('../../utils/query-cache');
+const { resolveOnnxDtype } = require('../../utils/onnx-model-variant');
 
 // reranker 分数缓存（模块级单例）
 const rerankerScoreCache = new QueryCache(
@@ -86,8 +87,28 @@ class RerankerService {
       local_files_only: true,
     });
 
+    // 按缓存里实际存在的权重变体选 dtype：固定 q8 会在只放了 model_uint8.onnx 的
+    // 缓存上加载失败并静默 fallback 到原始排序（检索质量塌陷而健康检查看不出）
+    const variant = resolveOnnxDtype(
+      path.join(MODEL_CACHE_DIR, MODEL_NAME),
+      process.env.RERANKER_DTYPE || 'q8',
+    );
+    if (!variant.file) {
+      logEvent('warn', 'reranker_model_variant_missing', {
+        message: '缓存目录下未找到任何已知 ONNX 权重变体，将按请求的 dtype 加载并可能失败',
+        modelDir: path.join(MODEL_CACHE_DIR, MODEL_NAME),
+        requestedDtype: variant.dtype,
+      });
+    } else if (variant.fallback) {
+      logEvent('info', 'reranker_model_variant_selected', {
+        message: '按缓存中实际存在的权重变体选择 dtype',
+        dtype: variant.dtype,
+        file: path.basename(variant.file),
+      });
+    }
+
     const model = await AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, {
-      dtype: 'q8',              // 使用 INT8 ONNX 权重
+      dtype: variant.dtype,
       cache_dir: MODEL_CACHE_DIR,
       local_files_only: true,
     });

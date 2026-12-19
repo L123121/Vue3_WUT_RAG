@@ -21,6 +21,7 @@ const {
   parseFile,
   cleanupFile,
   isAllowedUpload,
+  buildUploadRejectionReason,
 } = require('../src/services/knowledge/file-upload.service');
 
 const tmpDirs = [];
@@ -41,12 +42,26 @@ describe('isAllowedUpload(扩展名 + MIME 双白名单)', () => {
 
   it.each([
     ['report.pdf', 'application/pdf'],
+    // 程序化客户端（评测/重入库脚本、curl）不带 MIME 时是 octet-stream，需与 .md/.pptx 同口径放行
+    ['report.pdf', 'application/octet-stream'],
     ['doc.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
     ['doc.docx', 'application/octet-stream'],
     ['notes.txt', 'text/plain'],
     ['README.MD', 'text/markdown'],
   ])('放行合法文档: %s + %s', (name, mimetype) => {
     expect(isAllowedUpload(file(name, mimetype))).toBe(true);
+  });
+
+  it('被拒时给出具体原因（不再一律"请上传文件"）', () => {
+    const reasonUnsupported = buildUploadRejectionReason(file('payload.exe', 'application/octet-stream'));
+    expect(reasonUnsupported).toContain('不支持的文件类型');
+    expect(reasonUnsupported).toContain('.exe');
+
+    const reasonMime = buildUploadRejectionReason(file('report.pdf', 'text/html'));
+    expect(reasonMime).toContain('MIME 类型不被接受');
+    expect(reasonMime).toContain('text/html');
+
+    expect(buildUploadRejectionReason(file('noext', ''))).toContain('无扩展名');
   });
 
   it('扩展名大小写不敏感', () => {

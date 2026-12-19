@@ -103,7 +103,7 @@ function applyRoutes(app, chatLimiter) {
   // 聊天文件上传
   app.post('/api/chat/upload', requireAuth, uploadLimiter, chatUpload.single('file'), async (req, res) => {
     if (!req.file) {
-      return res.status(400).json({ success: false, error: '请上传文件' });
+      return res.status(400).json({ success: false, error: req.uploadRejectionReason || '请上传文件', message: req.uploadRejectionReason || '请上传文件' });
     }
 
     try {

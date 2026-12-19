@@ -291,7 +291,11 @@ describe('agent-tools（内置工具）', () => {
       expect(Array.isArray(r.data?.sources)).toBe(true);
       expect(r.uiSummary).toContain('知识库检索完成');
     }
-  });
+  },
+  // 本用例是真实链路（本地 Qdrant 在跑时还会真加载 BGE embedding/reranker 模型并检索），
+  // 默认 30s 在开发机（Qdrant + 本地 ONNX 均可用）下会被模型加载吃掉而误判超时，
+  // 单独放宽；CI 无 Qdrant 时该链路快速失败，不受影响
+  120000);
 });
 
 describe('AgentService（单轮工具调度，原生 function calling）', () => {

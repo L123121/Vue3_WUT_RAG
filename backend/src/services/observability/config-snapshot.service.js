@@ -225,6 +225,7 @@ function buildEffectiveConfigSnapshot(cfg = require('../../config'), env = proce
       searchTopK: cfg.rag?.searchTopK,
       rerankTopK: cfg.rag?.rerankTopK,
       rerankEnabled: cfg.rag?.rerankEnabled,
+      cliffMode: cfg.rag?.cliffMode,
       maxContextLength: cfg.rag?.maxContextLength,
       minSourceScore: cfg.rag?.minSourceScore,
       rrfK: cfg.rag?.rrfK,

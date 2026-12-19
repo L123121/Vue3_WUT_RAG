@@ -6,6 +6,10 @@ import { perfOptimizePlugin } from './vite-plugin-perf.js';
 // 设置方式: VITE_CDN_URL=https://cdn.your-domain.com npm run build
 const cdnUrl = process.env.VITE_CDN_URL || '';
 
+// 后端地址：默认 3000；本机端口被系统占用/保留时可用 VITE_API_PROXY_TARGET 覆盖
+// （Windows 上 WSL/Hyper-V 会保留部分端口段，如 2928-3027，3000 正在其中）
+const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || 'http://localhost:3000';
+
 export default defineConfig({
   plugins: [
     vue(),
@@ -26,7 +30,7 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: apiProxyTarget,
         changeOrigin: true,
         secure: false,
         timeout: 120000,

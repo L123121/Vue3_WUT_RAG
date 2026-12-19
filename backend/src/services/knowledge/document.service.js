@@ -362,7 +362,9 @@ class DocumentService {
   async deleteDocument(docId) {
     const docMeta = await this.store.hgetall(`document:${docId}`);
     if (!docMeta || !docMeta.id) {
-      throw new Error('文档不存在');
+      // 带上状态码：删除不存在的文档是 404（幂等删除的常态），此前裸 Error 会被全局
+      // 处理器映射成 500"服务器内部错误"，把正常的重复删除报成服务故障（2026-12-19 实踩）
+      throw Object.assign(new Error('文档不存在'), { statusCode: 404, code: 'DOCUMENT_NOT_FOUND' });
     }
 
     // 删除向量索引后再 bump corpus 版本：避免删除窗口期内并发查询命中已删向量并写入新版本缓存

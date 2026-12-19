@@ -238,6 +238,9 @@ module.exports = {
     // cross-encoder 精排开关：小内存机器（2G）可关——融合归一化修复后排序
     // 不再依赖 reranker，关闭可省约 300MB 内存与单次 ~2s 延迟，排序精度略降
     rerankEnabled: process.env.RAG_RERANK_ENABLED !== 'false',
+    // 自适应截断的断崖检测口径（2026-12-19 修正）：'knee'=取分数曲线上最大落差处截断（默认），
+    // 'first'=取第一处超过阈值的落差截断（历史行为，命中即切）。仅显式 'first' 时回退旧口径
+    cliffMode: process.env.RAG_CLIFF_MODE === 'first' ? 'first' : 'knee',
     maxContextLength: numberEnv(process.env.RAG_MAX_CONTEXT_LENGTH, 6000, { min: 100, max: 200000, integer: true }),
     minSourceScore: numberEnv(process.env.RAG_MIN_SOURCE_SCORE, 0.03, { min: 0, max: 1 }),
     vectorWeight: numberEnv(process.env.RAG_VECTOR_WEIGHT, 0.6, { min: 0, max: 1 }),

@@ -370,7 +370,8 @@ const uploadDocument = async (req, res, next) => {
 
   try {
     if (!req.file) {
-      return errorResponse(res, '请上传文件', 400);
+      // 被 fileFilter 拒绝时会带上具体原因（类型不支持 / MIME 不符），避免一律"请上传文件"
+      return errorResponse(res, req.uploadRejectionReason || '请上传文件', 400);
     }
 
     filePath = req.file.path;

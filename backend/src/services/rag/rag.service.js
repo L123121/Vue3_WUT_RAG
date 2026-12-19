@@ -48,6 +48,9 @@ class RagService {
     this.parentChildEnabled = ragConfig.parentChildEnabled !== false;
     this.rerankEnabled = ragConfig.rerankEnabled !== false;
     this.rerankTopK = ragConfig.rerankTopK || 10;
+    // 断崖检测口径：knee（默认，取最大落差）| first（历史行为，第一处超阈值落差）——
+    // RAG_CLIFF_MODE=first 可一键回退
+    this.cliffMode = ragConfig.cliffMode === 'first' ? 'first' : 'knee';
     this.searchTopK = ragConfig.searchTopK || 50;
     this.hybridSearchEnabled = ragConfig.hybridSearchEnabled !== false;
     this.rrfK = ragConfig.rrfK || 60;
@@ -492,7 +495,13 @@ class RagService {
    * @returns {Array} 截断后的候选列表
    */
   _adaptiveTruncate(candidates, maxCount, query, overrides = {}) {
-    return adaptiveTruncate(candidates, maxCount, query, overrides, (value) => this.getTypeConfig(value));
+    return adaptiveTruncate(
+      candidates,
+      maxCount,
+      query,
+      { ...overrides, cliffMode: overrides.cliffMode ?? this.cliffMode },
+      (value) => this.getTypeConfig(value),
+    );
   }
 
   /**

@@ -23,7 +23,10 @@ const mediaDir = path.join(__dirname, '../../media');
 const DOCUMENT_EXTENSIONS = new Set(['.pdf', '.docx', '.doc', '.pptx', '.txt', '.md']);
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 const MIME_TYPES_BY_EXTENSION = {
-  '.pdf': new Set(['application/pdf']),
+  // PDF 同时放行 application/octet-stream：程序化客户端（评测/重入库脚本、curl --data-binary）
+  // 构造 multipart 时不带 MIME，浏览器与大多数 SDK 才是 application/pdf；
+  // 与 docx/pptx/txt 的口径一致，否则同一份语料"手工上传成功、脚本上传 400"（2026-12-19 实踩）
+  '.pdf': new Set(['application/pdf', 'application/octet-stream']),
   '.docx': new Set([
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/zip',
@@ -43,6 +46,23 @@ const MIME_TYPES_BY_EXTENSION = {
   '.gif': new Set(['image/gif']),
   '.webp': new Set(['image/webp']),
 };
+
+/**
+ * 构造"文件被闸门拒绝"的具体原因。
+ *
+ * multer 的 fileFilter 用 `cb(null, false)` 静默跳过被拒文件，控制器只看到 `req.file` 为空，
+ * 一律回 "请上传文件" —— 用户与脚本都拿不到真实原因（是类型不支持？MIME 不符？）。
+ * 这里把原因挂到 req 上供控制器原样返回（2026-12-19 PDF 上传事故的可诊断性修复）。
+ */
+function buildUploadRejectionReason(file) {
+  const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+  const mimetype = String(file?.mimetype || '').toLowerCase() || '未知';
+  const supported = [...DOCUMENT_EXTENSIONS].join('/');
+  if (!DOCUMENT_EXTENSIONS.has(ext) && !IMAGE_EXTENSIONS.has(ext)) {
+    return `不支持的文件类型：${ext || '无扩展名'}（支持 ${supported}）`;
+  }
+  return `文件 MIME 类型不被接受：${mimetype}（${ext} 需与文件真实类型一致）`;
+}
 
 function isAllowedUpload(file, includeImages = false) {
   const ext = path.extname(file.originalname).toLowerCase();
@@ -86,7 +106,9 @@ const upload = multer({
     fileSize: 10 * 1024 * 1024 // 10MB
   },
   fileFilter: (req, file, cb) => {
-    cb(null, isAllowedUpload(file));
+    const allowed = isAllowedUpload(file);
+    if (!allowed) req.uploadRejectionReason = buildUploadRejectionReason(file);
+    cb(null, allowed);
   }
 });
 
@@ -97,7 +119,9 @@ const chatUpload = multer({
     fileSize: 20 * 1024 * 1024 // 20MB
   },
   fileFilter: (req, file, cb) => {
-    cb(null, isAllowedUpload(file, true));
+    const allowed = isAllowedUpload(file, true);
+    if (!allowed) req.uploadRejectionReason = buildUploadRejectionReason(file);
+    cb(null, allowed);
   }
 });
 
@@ -312,6 +336,7 @@ module.exports = {
   parseFileLocal: fileParser.parseFile,
   cleanupFile,
   isAllowedUpload,
+  buildUploadRejectionReason,
   isValidImageSignature,
   cleanOldMediaFiles,
   detectTablePages,

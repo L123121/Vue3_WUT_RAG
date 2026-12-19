@@ -4,6 +4,7 @@ const { logEvent } = require('../observability/observability.service');
 
 const path = require('path');
 const crypto = require('crypto');
+const { resolveOnnxDtype } = require('../../utils/onnx-model-variant');
 const config = require('../../config');
 
 const DEFAULT_DENSE_DIM = 512;   // BGE-small-zh 输出 512 维
@@ -121,8 +122,29 @@ class EmbeddingService {
         env.allowLocalModels = true;
         env.allowRemoteModels = !this.localFilesOnly;
 
+        // 与 reranker 同源问题：固定 q8 会在只放了其它量化变体（如 model_uint8.onnx）
+        // 的缓存上加载失败，进而静默降级到 n-gram。这里按缓存中实际存在的变体选 dtype。
+        const variant = resolveOnnxDtype(
+          path.join(this.cacheDir, this.model),
+          process.env.EMBEDDING_DTYPE || 'q8',
+        );
+        if (!variant.file) {
+          logEvent('warn', 'embedding_local_model_variant_missing', {
+            message: '缓存目录下未找到任何已知 ONNX 权重变体，将按请求的 dtype 加载并可能失败',
+            modelDir: path.join(this.cacheDir, this.model),
+            requestedDtype: variant.dtype,
+          });
+        } else if (variant.fallback) {
+          logEvent('info', 'embedding_local_model_variant_selected', {
+            message: '按缓存中实际存在的权重变体选择 dtype',
+            model: this.model,
+            dtype: variant.dtype,
+            file: path.basename(variant.file),
+          });
+        }
+
         const extractor = await pipeline('feature-extraction', this.model, {
-          dtype: 'q8',
+          dtype: variant.dtype,
           cache_dir: this.cacheDir,
           local_files_only: this.localFilesOnly,
         });

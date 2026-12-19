@@ -141,6 +141,17 @@ describe('DocumentService', () => {
     expect(indexingService.indexDocument).toHaveBeenCalledTimes(2);
   });
 
+  it('删除不存在的文档抛 404 语义（幂等删除不该报成 500）', async () => {
+    const { DocumentService } = getDocumentService();
+    const indexingService = { indexDocument: vi.fn(), removeDocument: vi.fn() };
+    const service = new DocumentService({ store: mocks.store, indexingService });
+
+    const err = await service.deleteDocument('doc_not_exists').catch((e) => e);
+    expect(err.message).toBe('文档不存在');
+    // 全局错误处理器按 statusCode/status 映射状态码，裸 Error 会被当成 500"服务器内部错误"
+    expect(err.statusCode).toBe(404);
+  });
+
   // ==================== 入库清洗与质量闸门 ====================
 
   it('疑似提示词注入行被过滤后再入库', async () => {
