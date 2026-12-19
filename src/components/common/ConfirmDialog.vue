@@ -1,6 +1,7 @@
 <script setup>
 import { ref, watch, nextTick } from 'vue';
 import { AlertTriangle } from 'lucide-vue-next';
+import { trapTabKey } from '../../utils/focusTrap.js';
 
 const props = defineProps({
   show: Boolean,
@@ -25,6 +26,15 @@ watch(() => props.show, async (visible) => {
     previouslyFocused = null;
   }
 });
+
+const handleDialogKeydown = (event) => {
+  if (event.key === 'Escape' || event.key === 'Esc') {
+    event.preventDefault();
+    emit('cancel');
+    return;
+  }
+  trapTabKey(event, dialogRef.value);
+};
 </script>
 
 <template>
@@ -43,7 +53,7 @@ watch(() => props.show, async (visible) => {
           aria-describedby="confirm-dialog-message"
           tabindex="-1"
           class="w-[90%] max-w-sm bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-slate-200 dark:border-gray-700 p-4 transform transition-all outline-none"
-          @keydown.esc="emit('cancel')"
+          @keydown="handleDialogKeydown"
         >
           <div class="flex items-center gap-3 mb-3">
             <div

@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
+import { trapTabKey } from '../../utils/focusTrap.js';
 
 const props = defineProps({
   code: { type: String, default: '' },
@@ -209,6 +210,10 @@ const handleKeydown = (event) => {
   if (event.key === 'Escape') close();
 };
 
+const handleDialogKeydown = (event) => {
+  trapTabKey(event, dialogRef.value);
+};
+
 onMounted(async () => {
   window.addEventListener('message', handleMessage);
   window.addEventListener('keydown', handleKeydown);
@@ -231,7 +236,7 @@ onUnmounted(() => {
 
 <template>
   <div class="code-runner fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm" @click.self="close">
-    <div ref="dialogRef" role="dialog" aria-modal="true" aria-label="代码执行" tabindex="-1" class="bg-slate-900 rounded-xl shadow-2xl w-full max-w-3xl max-h-[80vh] flex flex-col border border-slate-700 outline-none">
+    <div ref="dialogRef" role="dialog" aria-modal="true" aria-label="代码执行" tabindex="-1" class="bg-slate-900 rounded-xl shadow-2xl w-full max-w-3xl max-h-[80vh] flex flex-col border border-slate-700 outline-none" @keydown="handleDialogKeydown">
       <!-- 头部 -->
       <div class="flex items-center justify-between px-4 py-3 border-b border-slate-700">
         <div class="flex items-center gap-2">

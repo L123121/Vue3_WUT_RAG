@@ -60,7 +60,7 @@ describe('ConfirmDialog', () => {
     await nextTick();
     expect(document.activeElement).toBe(wrapper.get('[role="dialog"]').element);
 
-    await wrapper.get('[role="dialog"]').trigger('keydown.esc');
+    await wrapper.get('[role="dialog"]').trigger('keydown', { key: 'Escape' });
     expect(wrapper.emitted('cancel')).toHaveLength(1);
 
     await wrapper.setProps({ show: false });
@@ -68,5 +68,17 @@ describe('ConfirmDialog', () => {
     expect(document.activeElement).toBe(trigger);
     wrapper.unmount();
     trigger.remove();
+  });
+
+  it('Tab 在对话框按钮间循环（焦点陷阱）', async () => {
+    const wrapper = mountDialog();
+    await nextTick();
+    const buttons = wrapper.findAll('button');
+    const confirmButton = buttons[buttons.length - 1];
+    confirmButton.element.focus();
+
+    await confirmButton.trigger('keydown', { key: 'Tab' });
+    expect(document.activeElement).toBe(buttons[0].element);
+    wrapper.unmount();
   });
 });

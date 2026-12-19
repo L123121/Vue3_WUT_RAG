@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router';
 import { X, BookOpen, Database, ExternalLink } from 'lucide-vue-next';
 import MarkdownRenderer from './MarkdownRenderer.vue';
 import { citationTarget, citationSourceDetails } from '../../utils/citations.js';
+import { trapTabKey } from '../../utils/focusTrap.js';
 
 /**
  * 行内引用弹窗：展示被引用来源的标题/分类/原文片段，并可跳转知识库或百科阅读页定位原文。
@@ -29,6 +30,15 @@ watch(() => props.popup, async (popup) => {
     previouslyFocused = null;
   }
 });
+
+const handleDialogKeydown = (event) => {
+  if (event.key === 'Escape' || event.key === 'Esc') {
+    event.preventDefault();
+    emit('close');
+    return;
+  }
+  trapTabKey(event, dialogRef.value);
+};
 
 const target = () => citationTarget(props.popup?.source);
 const details = computed(() => citationSourceDetails(props.popup?.source || {}));
@@ -61,7 +71,7 @@ const openSourceInWiki = () => {
           aria-modal="true"
           aria-labelledby="citation-popup-title"
           tabindex="-1"
-          @keydown.esc="emit('close')"
+          @keydown="handleDialogKeydown"
           class="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-gray-700 max-w-lg w-full max-h-[80vh] overflow-hidden flex flex-col outline-none"
         >
           <!-- Header -->

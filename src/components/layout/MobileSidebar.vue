@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import Sidebar from './Sidebar.vue';
+import { trapTabKey } from '../../utils/focusTrap.js';
 
 const props = defineProps({
   modelValue: Boolean,
@@ -14,9 +15,12 @@ let previouslyFocused = null;
 const close = () => emit('update:modelValue', false);
 
 const handleKeydown = (e) => {
-  if (e.key === 'Escape' && props.modelValue) {
+  if (!props.modelValue) return;
+  if (e.key === 'Escape') {
     close();
+    return;
   }
+  if (e.key === 'Tab') trapTabKey(e, panelRef.value);
 };
 
 // 焦点管理：打开时移入面板（读屏与键盘用户可感知抽屉出现），
