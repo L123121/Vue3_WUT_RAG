@@ -119,4 +119,39 @@ describe('AddDocumentModal', () => {
     expect(wrapper.find('input[type="text"]').element.value).toBe('');
     expect(wrapper.find('textarea').element.value).toBe('');
   });
+
+  it('对话框语义、打开聚焦、Esc 关闭与 Tab 焦点陷阱', async () => {
+    const trigger = document.createElement('button');
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const wrapper = mount(AddDocumentModal, {
+      props: { open: false },
+      attachTo: document.body,
+    });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.attributes('aria-modal')).toBe('true');
+    expect(dialog.attributes('aria-labelledby')).toBe('add-document-modal-title');
+    expect(document.activeElement).toBe(dialog.element);
+
+    const buttons = dialog.findAll('button');
+    const firstButton = buttons[0];
+    const lastButton = buttons[buttons.length - 1];
+    lastButton.element.focus();
+    await lastButton.trigger('keydown', { key: 'Tab' });
+    expect(document.activeElement).toBe(firstButton.element);
+
+    await dialog.trigger('keydown', { key: 'Escape' });
+    expect(wrapper.emitted('close')).toBeTruthy();
+
+    await wrapper.setProps({ open: false });
+    await flushPromises();
+    expect(document.activeElement).toBe(trigger);
+
+    wrapper.unmount();
+    trigger.remove();
+  });
 });

@@ -82,9 +82,9 @@ frame-ancestors 'none'
   `aria-modal`、`aria-labelledby`；关闭按钮补 `aria-label`。
 - `MobileSidebar.vue`（既有实现）已具备 dialog / aria-modal / Esc / 焦点归还。
 - 焦点陷阱（2026-12-19 补充）：新增 `src/utils/focusTrap.js`（`getFocusableElements` +
-  `trapTabKey`），接入 `ConfirmDialog` / `CitationPopup` / `CodeRunner` / `MobileSidebar`，
-  Tab / Shift+Tab 在弹窗内首尾循环、焦点在容器外时拉回；`AddDocumentModal` 与知识库
-  预览/删除弹窗尚未接入（见下方残留）。
+  `trapTabKey`）与 `src/composables/useDialogFocus.js`，接入 `ConfirmDialog` /
+  `CitationPopup` / `CodeRunner` / `MobileSidebar` / `AddDocumentModal` /
+  `KnowledgeBase` 预览与删除弹窗；Tab / Shift+Tab 在弹窗内首尾循环、焦点在容器外时拉回。
 
 ### 可交互元素语义与键盘可达
 
@@ -118,6 +118,7 @@ frame-ancestors 'none'
 
 - 颜色对比度未逐页用 Lighthouse 量化（部分 `text-slate-400` 小号辅助文字在浅色背景
   可能低于 4.5:1），若 Lighthouse a11y 分数不达标可统一把辅助文字提至 `slate-500`。
-- 主聊天/通用弹窗已接入焦点陷阱；`AddDocumentModal`、知识库预览/删除弹窗等管理端
-  弹窗仍只有 `role="dialog"`，尚未做初始聚焦与焦点陷阱。
+- 全部主要弹窗已接入初始聚焦 / 焦点归还 / 焦点陷阱（通用 `useDialogFocus` composable）：
+  `ConfirmDialog`、`CitationPopup`、`CodeRunner`、`MobileSidebar`、`AddDocumentModal`、
+  知识库预览与删除弹窗。
 - 管理页（运营看板、Agent 任务、评测页）只做了主要输入/按钮名称修补，未逐项审计。

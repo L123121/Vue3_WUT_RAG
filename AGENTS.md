@@ -536,6 +536,13 @@ chat.store（聚合层）→ 页面统一接口
 - ② 弹窗焦点陷阱：新增 `src/utils/focusTrap.js`（`getFocusableElements` 过滤 disabled/hidden/type=hidden/aria-hidden/tabindex=-1；`trapTabKey` 处理 Tab/Shift+Tab 首尾循环与容器外焦点拉回），接入 `ConfirmDialog` / `CitationPopup` / `CodeRunner` / `MobileSidebar`；Esc 关闭统一在弹窗 keydown 内处理（兼容 `Escape`/`Esc`）
 - 测试：后端新增 `rag-prompt-injection.test.js`(5)；前端新增 `focusTrap.test.js`(6)，`ConfirmDialog` 补焦点陷阱用例；`prompt-layers` / `rag-generation-prompt` 保持通过
 
+**38. 管理端弹窗焦点管理收口 + embedding 稀疏层拆分（2026-12-19）**
+
+- 新增 `src/composables/useDialogFocus.js`：打开时聚焦对话框、关闭时归还焦点、Tab 焦点陷阱 + Esc 关闭（封装 `focusTrap` 与 `nextTick` 时序）
+- `AddDocumentModal` 与 `KnowledgeBase` 预览/删除弹窗接入 `useDialogFocus`（`dialogRef` + `tabindex="-1"` + `@keydown`），至此主要弹窗全部具备初始聚焦/归还/陷阱；`focusTrap.getFocusableElements` 追加 CSS `display:none`/`visibility:hidden` 过滤，避免隐藏输入框让 Tab 卡住
+- `embedding.service.js`（673 → 553 行）：BM25 参数、停用词、`SparseStats`、语料统计单例、`tokenize/localSparse/buildSparseStats/hashStr` 抽到 `embedding-sparse.service.js`；`EmbeddingService` 方法委托，原导出符号（`SparseStats`/`getSparseStats`/`setSparseStats`）保持不变；缓存 key 的统计版本号改走 `getSparseStatsVersion()`
+- 测试：`addDocumentModal` 补对话框语义/聚焦/Esc/Tab 用例（5）；新增 `knowledgeBase.dialogs.test.js`(2)；`embedding.service.test.js`(17) + `indexing.chunking.test.js`(13) 通过
+
 
 ### ❌ 尝试但退回
 

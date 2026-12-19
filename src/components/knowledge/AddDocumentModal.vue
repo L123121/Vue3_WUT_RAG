@@ -5,6 +5,7 @@ import { addDocument, uploadFile } from '../../api/rag.js';
 import { useToastStore } from '../../stores/toast.store.js';
 import { categoryGroups } from '../../constants/wiki-categories.js';
 import { invalidateWikiEntries } from '../../composables/useWiki.js';
+import { useDialogFocus } from '../../composables/useDialogFocus.js';
 
 // 添加文档模态框：表单状态与提交逻辑由本组件自持，
 // 父组件只控制 open 开关，submitted 后由父组件刷新列表
@@ -69,6 +70,8 @@ const formatFileSize = (bytes) => {
 };
 
 const close = () => emit('close');
+const dialogRef = ref(null);
+const { handleKeydown: handleDialogKeydown } = useDialogFocus(() => props.open, dialogRef, { onClose: close });
 
 const notifyIndexResult = (data = {}, successMessage) => {
   // 百科列表缓存读的是同一批文档，入库/上传后必须失效
@@ -166,9 +169,16 @@ const submitFileUpload = async () => {
     v-if="open"
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
     @click.self="close"
-    @keydown.esc="close"
   >
-    <div role="dialog" aria-modal="true" aria-labelledby="add-document-modal-title" class="w-full max-w-xl mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl">
+    <div
+      ref="dialogRef"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="add-document-modal-title"
+      tabindex="-1"
+      class="w-full max-w-xl mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl outline-none"
+      @keydown="handleDialogKeydown"
+    >
       <div class="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-gray-700">
         <h3 id="add-document-modal-title" class="text-base font-bold text-slate-800 dark:text-white">添加文档</h3>
         <button

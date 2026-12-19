@@ -17,13 +17,21 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
-/** 列出容器内可聚焦元素（排除 hidden / aria-hidden 及其子树） */
+/** 列出容器内可聚焦元素（排除 hidden / aria-hidden 及其子树，以及 CSS 隐藏元素） */
 export function getFocusableElements(container) {
   if (!container || typeof container.querySelectorAll !== 'function') return [];
   return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR))
-    .filter((el) => !el.hasAttribute('hidden')
-      && el.getAttribute('aria-hidden') !== 'true'
-      && !(typeof el.closest === 'function' && el.closest('[hidden]')));
+    .filter((el) => {
+      if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
+      if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+      // 浏览器里 class="hidden"(display:none) 的元素无法聚焦，纳入陷阱会让 Tab 卡住；
+      // jsdom 未加载 Tailwind 样式时 computed display 为空，不影响单测
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const style = window.getComputedStyle(el);
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+      }
+      return true;
+    });
 }
 
 /**

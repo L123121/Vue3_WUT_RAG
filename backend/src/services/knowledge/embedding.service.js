@@ -20,61 +20,16 @@ const DEFAULT_BATCH_SIZE = 16;   // 单次 ONNX 推理的批大小
  */
 const BGE_QUERY_INSTRUCTION = '为这个句子生成表示以用于检索相关文章：';
 
-// BM25 参数：k1 控制词频饱和速度，b 控制文档长度归一化强度（取文献常用默认值）
-const BM25_K1 = 1.2;
-const BM25_B = 0.75;
-
-/** 稀疏通道停用词（bigram 级）。提到模块作用域，避免每次编码都重建 Set */
-const SPARSE_STOP_WORDS = new Set(['的', '了', '是', '在', '和', '与', '及', '有', '也', '都', '这', '那', '个', '就', '而', '但', '或', '被', '把', '对', '从', '以', '到', '让', '为', '所', '得', '着', '过', '吧', '呢', '啊', '吗', '嘛']);
-
-/**
- * 语料级稀疏通道统计（BM25 所需）：词项文档频率、文档数、总词数。
- *
- * 存在的理由：稀疏权重里没有 idf、没有长度归一化时，"学校""课程"这类高频词
- * 与"缓考""推免"这类专有词权重相同，专有名词召回吃亏；而上线后权重是烤进
- * 向量的，所以统计必须**持久化**——否则进程重启后查询侧拿不到同一份 idf，
- * 就会变成"文档侧带 idf、查询侧不带"的错配，比不加更糟。
- */
-class SparseStats {
-  constructor({ df, docCount = 0, totalLen = 0 } = {}) {
-    this.df = df instanceof Map ? df : new Map();
-    this.docCount = docCount;
-    this.totalLen = totalLen;
-  }
-
-  get avgLen() {
-    return this.docCount > 0 ? this.totalLen / this.docCount : 0;
-  }
-
-  /** BM25 平滑 idf：ln((N - df + 0.5)/(df + 0.5) + 1)；未见词 df=0 → idf 取上界 */
-  idf(key) {
-    const df = this.df.get(key) || 0;
-    return Math.log((this.docCount - df + 0.5) / (df + 0.5) + 1);
-  }
-
-  /** 紧凑序列化：keys/counts 双数组比 [{k,v}] 体积小得多 */
-  toJSON() {
-    return {
-      keys: [...this.df.keys()],
-      counts: [...this.df.values()],
-      docCount: this.docCount,
-      totalLen: this.totalLen,
-    };
-  }
-
-  static fromJSON(raw) {
-    if (!raw || !Array.isArray(raw.keys) || !Array.isArray(raw.counts)) return new SparseStats();
-    const df = new Map();
-    raw.keys.forEach((key, i) => df.set(Number(key), raw.counts[i] || 0));
-    return new SparseStats({ df, docCount: raw.docCount || 0, totalLen: raw.totalLen || 0 });
-  }
-}
-
-// ── 语料统计单例（模块级：多处 new EmbeddingService() 必须共用同一份 idf）──
-let _sparseStats = null;
-// 统计版本号：参与向量缓存 key，统计变更后自动失效旧缓存，
-// 避免沿用"用旧 idf 算出的文档向量"与新查询向量错配。
-let _sparseStatsVersion = 0;
+const {
+  SparseStats,
+  getSparseStats,
+  setSparseStats,
+  getSparseStatsVersion,
+  hashStr,
+  tokenize,
+  localSparse,
+  buildSparseStats,
+} = require('./embedding-sparse.service');
 
 // ── 模块级质量信号（跨实例共享）──────────────────────────────────────
 // isAvailable 恒为 true（缺模型时 n-gram 降级仍能产出向量），所以"可用"不等于
@@ -95,6 +50,7 @@ let _modelLoadError = null;
  */
 function getEmbeddingHealth() {
   const provider = config.embedding.provider || 'local';
+  const sparseStats = getSparseStats();
   return {
     status: _degradedEncodeCount > 0 || _modelState === 'failed' ? 'degraded' : 'ok',
     provider,
@@ -105,24 +61,10 @@ function getEmbeddingHealth() {
     ...(_modelLoadError ? { modelLoadError: _modelLoadError } : {}),
     degradedEncodeCount: _degradedEncodeCount,
     lastDegradedAt: _lastDegradedAt,
-    sparseStats: _sparseStats
-      ? { status: 'ready', docCount: _sparseStats.docCount, avgLen: Number(_sparseStats.avgLen.toFixed(2)), terms: _sparseStats.df.size }
+    sparseStats: sparseStats
+      ? { status: 'ready', docCount: sparseStats.docCount, avgLen: Number(sparseStats.avgLen.toFixed(2)), terms: sparseStats.df.size }
       : { status: 'absent', docCount: 0, avgLen: 0, terms: 0 },
   };
-}
-
-/** 当前语料统计（null = 未构建/未加载，此时稀疏权重退回纯 tf） */
-function getSparseStats() {
-  return _sparseStats;
-}
-
-/**
- * 激活一份语料统计。文档侧与查询侧共用，故变更后必须重新索引（文档侧权重已烤进向量）。
- * 版本号自增使向量缓存失效，避免新旧 idf 混用。
- */
-function setSparseStats(stats) {
-  _sparseStats = stats || null;
-  _sparseStatsVersion += 1;
 }
 
 /**
@@ -511,60 +453,18 @@ class EmbeddingService {
   }
 
   /**
-   * 词项计数（bigram + trigram）。
-   * DF 预统计与权重计算共用同一个 tokenizer——两处各写一份的话，
-   * df 里统计的词项和权重里加权的词项会悄悄对不上。
+   * 词项计数（bigram + trigram）——委托 embedding-sparse.service（DF 预统计与权重计算共用同一实现）
    * @returns {Map<number, number>} 哈希词项 → 词频
    */
   _tokenize(text) {
-    const normalized = String(text || '').toLowerCase().trim();
-    const tokens = new Map();
-    if (!normalized) return tokens;
-
-    for (let i = 0; i < normalized.length - 1; i++) {
-      const bigram = normalized.substring(i, i + 2);
-      if (SPARSE_STOP_WORDS.has(bigram)) continue;
-      const key = (this._hashStr(`b:${bigram}`) >>> 0) % 0xFFFFFE;
-      tokens.set(key, (tokens.get(key) || 0) + 1);
-    }
-
-    for (let i = 0; i < normalized.length - 2; i++) {
-      const trigram = normalized.substring(i, i + 3);
-      const key = (this._hashStr(`t:${trigram}`) >>> 0) % 0xFFFFFE;
-      tokens.set(key, (tokens.get(key) || 0) + 1);
-    }
-
-    return tokens;
+    return tokenize(text);
   }
 
   /**
-   * 稀疏通道词项权重（BM25）
-   *
-   * 此前注释自称"BM25 风格"，实现却只有 `tokens[key] += 1` 计数：
-   * 没有 idf、没有长度归一化。于是高频通用词与专有名词同权，专有名词召回吃亏；
-   * 长块还会凭词频总量压倒短块。
-   *
-   * 现在：weight = idf * tf*(k1+1) / (tf + k1*(1 - b + b*len/avgLen))，
-   * idf 与 avgLen 来自语料统计（索引前构建并持久化）。
-   *
-   * 一致性是硬约束：统计缺失时**文档侧与查询侧一起**退回纯 tf。
-   * 若只有一侧带 idf，点积会被系统性压低，比不加更差。
+   * 稀疏通道词项权重（BM25）——委托 embedding-sparse.service（统计缺失时两侧一起退回纯 tf）
    */
   _localSparse(text) {
-    const tf = this._tokenize(text);
-    const stats = this.sparseIdfEnabled ? _sparseStats : null;
-    if (!stats || stats.docCount === 0) return Object.fromEntries(tf);
-
-    let len = 0;
-    for (const freq of tf.values()) len += freq;
-    const avgLen = stats.avgLen > 0 ? stats.avgLen : len || 1;
-
-    const weights = {};
-    for (const [key, freq] of tf) {
-      const norm = 1 - BM25_B + BM25_B * (len / avgLen);
-      weights[key] = (stats.idf(key) * freq * (BM25_K1 + 1)) / (freq + BM25_K1 * norm);
-    }
-    return weights;
+    return localSparse(text, { sparseIdfEnabled: this.sparseIdfEnabled });
   }
 
   /**
@@ -574,21 +474,7 @@ class EmbeddingService {
    * @returns {SparseStats}
    */
   buildSparseStats(chunkTexts) {
-    const df = new Map();
-    let docCount = 0;
-    let totalLen = 0;
-
-    for (const text of chunkTexts || []) {
-      const tf = this._tokenize(text);
-      if (tf.size === 0) continue;
-      docCount += 1;
-      for (const [key, freq] of tf) {
-        df.set(key, (df.get(key) || 0) + 1);
-        totalLen += freq;
-      }
-    }
-
-    return new SparseStats({ df, docCount, totalLen });
+    return buildSparseStats(chunkTexts);
   }
 
   _cacheKey(text, mode = 'doc') {
@@ -596,7 +482,7 @@ class EmbeddingService {
     // mode 区分 query/doc：两者走不同编码路径，向量不同，不能共用 key
     // s 版本号让语料统计变更后旧文档向量自动失效（否则新查询 vs 旧 idf 向量错配）
     const digest = crypto.createHash('md5').update(String(text).trim()).digest('hex');
-    return `emb:${this.model}:${mode}:s${_sparseStatsVersion}:${digest}`;
+    return `emb:${this.model}:${mode}:s${getSparseStatsVersion()}:${digest}`;
   }
 
   /**
@@ -611,13 +497,7 @@ class EmbeddingService {
   }
 
   _hashStr(str) {
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-      const char = str.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash |= 0;
-    }
-    return Math.abs(hash);
+    return hashStr(str);
   }
 
   // ==================== 静态工具方法 ====================

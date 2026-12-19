@@ -1,11 +1,12 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useKnowledgeBase } from '../composables/useKnowledgeBase.js';
 import { useAuthStore } from '../stores/auth.store.js';
 import MarkdownRenderer from '../components/chat/MarkdownRenderer.vue';
 import MobileMenuButton from '../components/layout/MobileMenuButton.vue';
 import KnowledgeGapPanel from '../components/knowledge/KnowledgeGapPanel.vue';
 import AddDocumentModal from '../components/knowledge/AddDocumentModal.vue';
+import { useDialogFocus } from '../composables/useDialogFocus.js';
 import {
   Database,
   Plus,
@@ -53,6 +54,14 @@ const {
 } = useKnowledgeBase();
 
 const authStore = useAuthStore();
+const previewDialogRef = ref(null);
+const deleteDialogRef = ref(null);
+const { handleKeydown: handlePreviewKeydown } = useDialogFocus(showPreviewModal, previewDialogRef, {
+  onClose: () => { showPreviewModal.value = false; },
+});
+const { handleKeydown: handleDeleteKeydown } = useDialogFocus(showDeleteConfirm, deleteDialogRef, {
+  onClose: () => closeDeleteConfirm(),
+});
 // 管理员登录即可见缺口看板（只读 + 建任务）；"管理"模式才解锁增删改
 const gapVisible = computed(() => showAdmin.value || authStore.isAdmin === true);
 
@@ -307,7 +316,15 @@ const kbTotalChars = computed(() =>
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
       @click.self="showPreviewModal = false"
     >
-      <div role="dialog" aria-modal="true" aria-labelledby="kb-preview-title" class="w-full max-w-2xl mx-4 max-h-[80vh] rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl flex flex-col">
+      <div
+        ref="previewDialogRef"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="kb-preview-title"
+        tabindex="-1"
+        class="w-full max-w-2xl mx-4 max-h-[80vh] rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl flex flex-col outline-none"
+        @keydown="handlePreviewKeydown"
+      >
         <div class="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-gray-700 shrink-0">
           <div class="flex items-center gap-3">
             <div aria-hidden="true" class="w-8 h-8 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center text-violet-600 dark:text-violet-400">
@@ -345,7 +362,15 @@ const kbTotalChars = computed(() =>
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
       @click.self="closeDeleteConfirm"
     >
-      <div role="dialog" aria-modal="true" aria-labelledby="kb-delete-title" class="w-full max-w-sm mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4">
+      <div
+        ref="deleteDialogRef"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="kb-delete-title"
+        tabindex="-1"
+        class="w-full max-w-sm mx-4 rounded-2xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl p-4 outline-none"
+        @keydown="handleDeleteKeydown"
+      >
         <div class="flex items-center gap-3 mb-3">
           <div aria-hidden="true" class="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-900/30 flex items-center justify-center text-rose-600 dark:text-rose-400">
             <Trash2 :size="20" />
