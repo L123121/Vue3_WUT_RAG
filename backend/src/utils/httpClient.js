@@ -1,11 +1,14 @@
 "use strict";
 
 const https = require('https');
+const http = require('http');
 const { StringDecoder } = require('string_decoder');
 const { metrics } = require('../services/observability/metrics.service');
 
-// ==================== 共享 HTTPS 客户端 ====================
-// 提供连接池（keep-alive）、重试、超时统一处理
+// ==================== 共享 HTTP 客户端 ====================
+// 提供连接池（keep-alive）、重试、超时统一处理。
+// 默认 https；options.protocol === 'http:' 时走明文 http（本机网关如 Magpie，
+// 以及内网自建推理服务），仅限显式声明——不会因 baseUrl 写错而静默降级到明文。
 
 const DEFAULT_TIMEOUT = 60000;
 const DEFAULT_RETRIES = 2;
@@ -52,6 +55,22 @@ const agent = new https.Agent({
   timeout: DEFAULT_TIMEOUT,
 });
 
+// 明文 http 的连接池（与 https 分开，Agent 不能跨协议复用）
+const httpAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 20,
+  maxFreeSockets: 5,
+  timeout: DEFAULT_TIMEOUT,
+});
+
+/** 按 options.protocol 选择传输模块与连接池；未声明时保持 https 原行为 */
+function transportFor(options) {
+  if (options.protocol === 'http:') {
+    return { module: http, agent: httpAgent };
+  }
+  return { module: https, agent };
+}
+
 /**
  * 发送 HTTPS 请求（非流式），自动处理重试和错误
  * @param {Object} options - https.request options（不含 agent/timeout，可覆盖）
@@ -69,7 +88,7 @@ async function request(options, body, signal) {
 
   const reqOptions = {
     ...options,
-    agent,
+    agent: transportFor(options).agent,
     timeout,
   };
   delete reqOptions.retries;
@@ -128,7 +147,7 @@ async function requestStream(options, body, signal) {
   const deadlineAt = Number(options.deadlineAt) || 0;
   const reqOptions = {
     ...options,
-    agent,
+    agent: transportFor(options).agent,
     timeout,
   };
   delete reqOptions.retries;
@@ -177,7 +196,7 @@ async function requestStream(options, body, signal) {
  */
 function _sendStreamRequest(options, body, signal) {
   return new Promise((resolve, reject) => {
-    const req = https.request(options, (res) => {
+    const req = transportFor(options).module.request(options, (res) => {
       if (res.statusCode !== 200) {
         let errData = '';
         res.on('data', chunk => { errData += chunk; });
@@ -244,7 +263,7 @@ function _sendRequest(options, body, signal) {
       cleanup();
       resolve(value);
     };
-    const req = https.request(options, (res) => {
+    const req = transportFor(options).module.request(options, (res) => {
       const decoder = new StringDecoder('utf8');
       let data = '';
       res.on('data', chunk => { data += decoder.write(chunk); });

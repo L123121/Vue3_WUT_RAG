@@ -104,8 +104,10 @@ class AiService {
     const fullUrl = provider.baseUrl + finalPath;
     const urlObj = new URL(fullUrl);
     return {
+      // 显式带上协议：httpClient 据此选择 https/http 传输（本机网关为 http）
+      protocol: urlObj.protocol,
       hostname: urlObj.hostname,
-      port: urlObj.port || 443,
+      port: urlObj.port || (urlObj.protocol === 'http:' ? 80 : 443),
       path: urlObj.pathname + urlObj.search,
       method: 'POST',
       headers: this._buildHeaders(path, provider),

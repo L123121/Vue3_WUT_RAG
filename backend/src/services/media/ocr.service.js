@@ -191,8 +191,9 @@ class OcrService {
     }
     const urlObj = new URL(baseUrl + finalPath);
     return {
+      protocol: urlObj.protocol,
       hostname: urlObj.hostname,
-      port: urlObj.port || 443,
+      port: urlObj.port || (urlObj.protocol === 'http:' ? 80 : 443),
       path: urlObj.pathname + urlObj.search,
       method: 'POST',
       headers: {

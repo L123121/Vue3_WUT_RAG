@@ -10,6 +10,7 @@ lerna-debug.log*
 # Environment files
 .env
 backend/.env
+backend/.env.bak*
 deploy/.env.production
 
 # Session/cookie files

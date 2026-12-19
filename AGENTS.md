@@ -566,6 +566,16 @@ chat.store（聚合层）→ 页面统一接口
 - ⚠️ 排坑：`page.evaluate()` 走 CDP `Runtime.evaluate`，**默认绕过 CSP**，用它测 `eval` 拦截会得到假阴性（首版脚本 6/7 即栽在这里）；必须在页面自身脚本上下文（加载同源外部脚本 `/__eval_probe.js`）里测
 - 测试：`lint:check` / `a11y:audit` / `typecheck` / `build` 通过；前端 32 文件 245 用例通过
 
+**42. LLM 切本机 Magpie 网关 + httpClient 明文 http 支持 + e2e 真实跑通（2026-12-19）**
+
+- 背景：阿里云 ECS 到期、生产环境归零；改用本机 Magpie 网关（`http://127.0.0.1:3425`，OpenAI 兼容、多模型路由）作为 LLM，模型选 `group/cheap-first`（便宜优先组，实测命中免费额度：`cost:0 / billing_source:free`）
+- ① `httpClient` 协议选择：原实现写死 `https.request`，指向 `http://` 网关会直接失败。新增 `transportFor(options)` 按 `options.protocol` 选 `http`/`https` 模块与**各自独立的连接池**（Agent 不能跨协议复用）；未声明 `protocol` 时保持 https 原行为——**不会因 baseUrl 写错而静默降级到明文**，仅显式 `http:` 才走明文
+- ② 三个消费方的 `_buildOptions` 补 `protocol: urlObj.protocol` 与协议感知默认端口（http→80 / https→443）：`ai.service`、`ocr.service`、`judge.service`（judge 两处结构相同，`replace_all` 一次改掉）
+- ③ 测试环境读不到 `backend/.env` 的根因：`dotenv.config()` 按 `process.cwd()` 找 `.env`，vitest 的 cwd 是项目根目录，所以 `AI_API_KEY` 在测试里恒为空 → `aiService._hasKey()` 为 false → `rag-pipeline.e2e` 永远走"演示模式"失败。修复：`vitest.backend-shared.js` 新增 `readLocalAiEnv()`，**只**透传 `AI_API_KEY/AI_BASE_URL/AI_MODEL` 三项，embedding 仍锁定本地 512 维（不破坏"测试不打真实网络"的隔离）
+- ④ `.env` 只改三行（`AI_API_KEY` 占位 / `AI_BASE_URL=http://127.0.0.1:3425/v1` / `AI_MODEL=group/cheap-first`），其余配置与 `AI_FALLBACK_*`（LongCat 备用）原样保留；原文件备份为 `backend/.env.bak-before-magpie`（未入库）
+- 实测：`aiService` 非流式 5.1s / 流式 3.1s（27 chunk）；**`rag-pipeline.e2e` 6/6 通过**（此前长期 5 失败）；后端全量 **98 文件 / 890 用例全部通过**（项目首次后端全量零失败）
+- 测试：新增 `http-client-protocol.test.js`(3：http 非流式 / http 流式 / 未声明协议保持 https)；前端 245 用例、`lint:check`、`typecheck` 通过
+
 
 ### ❌ 尝试但退回
 

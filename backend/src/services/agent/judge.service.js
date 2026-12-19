@@ -81,9 +81,12 @@ ${answer}`;
       temperature: this.temperature,
     });
 
+    const urlObj = new URL(url);
     const options = {
-      hostname: new URL(url).hostname,
-      path: new URL(url).pathname,
+      protocol: urlObj.protocol,
+      hostname: urlObj.hostname,
+      port: urlObj.port || (urlObj.protocol === 'http:' ? 80 : 443),
+      path: urlObj.pathname,
       method: 'POST',
       headers: { ...this._buildHeaders(), 'Content-Length': Buffer.byteLength(body, 'utf8') },
       timeout: this.timeout,
@@ -155,9 +158,12 @@ ${answer}`;
       temperature: 0,
     });
 
+    const urlObj = new URL(url);
     const options = {
-      hostname: new URL(url).hostname,
-      path: new URL(url).pathname,
+      protocol: urlObj.protocol,
+      hostname: urlObj.hostname,
+      port: urlObj.port || (urlObj.protocol === 'http:' ? 80 : 443),
+      path: urlObj.pathname,
       method: 'POST',
       headers: { ...this._buildHeaders(), 'Content-Length': Buffer.byteLength(body, 'utf8') },
       timeout: this.timeout,
