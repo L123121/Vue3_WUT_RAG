@@ -37,4 +37,13 @@ describe('CitationPopup', () => {
     expect(wrapper.get('[role="status"]').text()).toContain('演示资料');
     wrapper.unmount();
   });
+
+  it('暴露对话框语义：aria-modal + 标题关联', () => {
+    const wrapper = render({ id: 'doc_123', title: '使用指南' });
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.attributes('aria-modal')).toBe('true');
+    expect(dialog.attributes('aria-labelledby')).toBe('citation-popup-title');
+    expect(wrapper.get('#citation-popup-title').text()).toBe('使用指南');
+    wrapper.unmount();
+  });
 });

@@ -169,6 +169,21 @@ curl http://localhost:3000/api/health
 
 `/api/live` 只检查进程存活；`/api/ready` 检查 SQLite、Qdrant、Embedding 等核心依赖是否已就绪，Docker healthcheck 和部署脚本使用 `/api/ready`。启动时会预加载本地 embedding 模型，加载期间 `/api/ready` 返回 503（starting），模型文件缺失时持续返回 503（unavailable），避免部署后检索静默降级为 n-gram；本地开发无模型时可设 `READINESS_REQUIRE_EMBEDDING_MODEL=false` 放行；`/api/health` 用于查看详细降级状态。
 
+部署后冒烟检查（覆盖探针形状、前端入口、`index.html` 无内联 `onload`、CodeRunner 沙箱页、经 nginx 时的 CSP 头、以及带管理员凭据时的有效配置快照）：
+
+```bash
+# 直连后端（不校验 CSP 头）
+npm run smoke
+
+# 经 nginx 部署后：要求 CSP 头存在且主页面 script-src 严格、沙箱页单独放宽
+SMOKE_BASE_URL=https://your-domain.com node scripts/smoke-check.mjs --require-csp
+
+# 顺带检查 /api/config/effective（管理员 JWT 或 Cookie 二选一）
+SMOKE_BASE_URL=https://your-domain.com SMOKE_ADMIN_TOKEN='<jwt>' node scripts/smoke-check.mjs --require-csp
+```
+
+启动日志中若出现 `config_diagnostics_found` / `config_warning`，表示有配置开关写法不生效或依赖未配齐（例如布尔开关只认显式 `true`/`false`、门禁开启但 grounding 关闭）；管理员也可调用 `GET /api/config/effective` 查看实际生效配置与诊断列表（不含密钥）。
+
 浏览器访问：
 
 - HTTPS：`https://your-domain.com`

@@ -15,5 +15,6 @@ router.use('/share', shareRoutes);
 router.use('/wiki', wikiRoutes);
 router.use('/campus', require('./campus.routes').createCampusRouter());
 router.use('/agent-runs', require('./agent-runs.routes').createAgentRunsRouter());
+router.use('/config', require('./config.routes').router);
 
 module.exports = { router };

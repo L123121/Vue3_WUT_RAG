@@ -150,6 +150,7 @@ docId 由 `backend/src/utils/doc-id.js` 从 **(标题, 类别)** 确定性派生
 | `GET` | `/api/live` | 进程存活检查，不依赖外部服务 |
 | `GET` | `/api/ready` | 依赖就绪检查，供 Docker/部署探针使用 |
 | `GET` | `/api/health` | 详细依赖健康快照。`storage` 为 `sqlite` 或 `mysql+sqlite`，并包含 Qdrant、Embedding、Reranker、LLM、决策模型和上传目录状态 |
+| `GET` | `/api/config/effective` | 管理员只读有效配置快照（不含任何密钥）：检索/Agent/门禁/OCR/解析 Worker/Qdrant 等实际生效值 + 配置诊断告警；启动时也会输出 `config_diagnostics_found`/`config_warning` 日志 |
 | `POST` | `/api/decision` | 登录用户调用 JEV 结构化决策模型（`state` + `questions`），返回逐问题答案与 Token 用量 |
 | `GET` | `/api/decision/status` | 决策模型可用性快照（不含密钥）；灰度未放量时 `available=false` 并带冷却剩余时间 |
 | `POST` | `/api/stream` | 主 SSE 会话接口 |

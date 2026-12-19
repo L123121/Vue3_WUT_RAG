@@ -1,11 +1,13 @@
 require('dotenv').config();
 const express = require('express');
 const config = require('./config');
+const { logConfigDiagnostics } = require('./services/observability/config-snapshot.service');
 const { runMigrations } = require('./db/migration-runner');
 const { isMysqlEnabled, runMysqlMigrations, closeMysql } = require('./db/mysql.service');
 
 // 所有服务依赖 SQLite 前先完成版本化迁移；失败时阻止进程启动，避免半升级状态接收流量。
 runMigrations();
+logConfigDiagnostics({ source: 'api' });
 
 const { operationalMetrics } = require('./services/observability/operational-metrics.service');
 const { initTracing, shutdownTracing } = require('./services/observability/otel-tracing.service');

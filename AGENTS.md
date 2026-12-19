@@ -510,6 +510,26 @@ chat.store（聚合层）→ 页面统一接口
 - ⑤ nginx CSP + 可访问性：`nginx.conf` / `nginx.http.conf` 增加严格 CSP（`script-src 'self'`，`style-src 'unsafe-inline'` 容纳关键 CSS 内联与 Vue `:style`，字体仅放行 Google Fonts）及 Permissions-Policy 等安全头，并为有 `add_header` 的 location 重复声明（nginx 不继承）；CodeRunner 沙箱改为同源 `/sandbox-runner.html` 独立页 + nginx 单独放宽 CSP，解决 `srcdoc` 继承父页严格 CSP 导致用户代码无法执行；移除 `index.html`/`vite-plugin-perf.js` 内联 `onload` 事件属性与异步 CSS 改写，字体改为 `main.js` 动态加载；可访问性修复：全局 `:focus-visible` 与 `prefers-reduced-motion`、跳过导航链接、对话框 `role="dialog" aria-modal` 与焦点归还（ConfirmDialog/CitationPopup/CodeRunner）、图标按钮 aria-label、表单控件关联 label/aria-label、可点击 div 改键盘可达（会话/收藏列表）、Toast/Search 等
 - 测试：后端新增 `store-hmget`(3)、`file-parse-worker`(4)，补 `document.service`(+2)、`vector-store-qdrant`(+4)；前端新增 `messageList.window`(5)
 
+**34. 配置治理：有效配置快照 + 启动诊断（2026-12-19）**
+
+- 新增 `observability/config-snapshot.service.js`：`buildEffectiveConfigSnapshot()` 显式白名单输出无密钥配置摘要（runtime/ai/embedding/vectorStore/rag/agent/jev/grounding/ingestion/ocr/upload/observability/jobs 等），`safeUrl()` 去掉 URL userinfo/query，内部断言禁止敏感字段名；附 `reindexRequiredOnChange` 列表（改 EMBEDDING_MODEL/DIMENSIONS/SPARSE_IDF、QDRANT_COLLECTION/QUANTIZATION/PARENT_TEXT_DEDUP、DOC_ADAPTIVE_CHUNKING 后需全量重建）
+- `detectConfigWarnings()`：非法枚举值（faithfulness/jev mode）、门禁依赖缺失（enforce + grounding 关闭）、JEV 无 Key、remote embedding 未配齐、量化值不支持、权重和为 0/偏离 1、S3/OCR 未配齐、Prometheus 无 token；以及布尔值写法陷阱（默认开开关只认显式 `false`，`0/off/no` 不会关闭；默认关只认 `true`，`1/yes/on` 不会开启）——启动时 `app.js`/`worker.js` 输出 `config_diagnostics_found`/`config_warning`，管理员可通过 `GET /api/config/effective` 查看快照 + `diagnostics`
+- 测试：`config-effective.test.js`(9)；fast 套件全绿
+
+**35. 大文件拆分：rag 控制器 / agent 支撑层 / JEV 协议层（2026-12-19）**
+
+- `rag.controller.js`（684 → 462 行）：反馈相关常量/读写/3 个处理器抽到 `controllers/rag-feedback.controller.js`（`createFeedbackHandlers({ store, feedbackRepository, successResponse, errorResponse, logEvent })` 工厂，避免拆模块后缓存旧 store 实例导致测试替换失效）；rag.controller 用自身 store/repo 创建并重导出 `submitFeedback/listFeedback/updateFeedbackEvalStatus/getFeedbackSummary`，路由与 metrics/eval 调用方零改动
+- `agent.service.js`（979 → 646 行）：纯函数/提示词/trace 持久化与遥测抽到 `agent-support.service.js`（`failureOrCloseEvents`、`addUsage`、`computeAnswerGrounding`、`recordAnswerGrounding`、`collectAnswerIssues`、`buildSelfRepairFeedback`、`SYSTEM_PROMPT`、`AgentDecisionError`、`persistTrace`/`recordAgentTelemetry`/`finalizeAgentRun`、`stableStringify`/`toolCallSignature`/`dedupeToolCalls`、`buildMemorySummary`/`buildDecisionMessages`、`parseToolArgs`/`toAssistantToolCalls`）；agent.service 原样重导出公开符号，`agent-tools.test.js` 的 cache 清理与模块重载行为不变
+- `jev-decision.service.js`（862 → 485 行）：协议常量/入参校验/答案解析纯函数抽到 `jev-protocol.service.js`（`normalizeState/normalizeQuestions/normalizeAnswers/normalizeRouteAnswer/normalizeUsage/extractUsage/buildRouteQuestions/normalizeHistory/...`），类保留 HTTP 调用/重试/熔断/决策编排并重导出全部原导出符号
+- 测试：`rag.controller.test.js`(8)、`agent-grounding` + `agent-tools`(47)、`jev-decision` + `decision.routes`(27) 全部通过；`lint:check` 通过
+
+**36. 部署冒烟脚本 + 可访问性断言门禁（2026-12-19）**
+
+- 新增 `scripts/smoke-check.mjs`（`npm run smoke`）：只读检查 `/api/live`、`/api/ready`、`/api/health` 形状、`/` 前端入口（含 `id="app"` 且无内联 `onload`）、`/sandbox-runner.html` 沙箱页、抽一个同源静态资源；`--require-csp` 时校验主页面 CSP `script-src 'self'` 且无 `unsafe-inline/eval`、沙箱页 CSP 单独放宽；提供 `SMOKE_ADMIN_TOKEN`/`SMOKE_ADMIN_COOKIE` 时校验 `/api/config/effective` 返回 200 且无密钥值；`SMOKE_BASE_URL` 可指向域名（经 nginx）
+- `lighthouserc.js` 补充可访问性断言（`button-name`/`label`/`link-name`/`image-alt`/`html-has-lang`/`aria-allowed-attr`/`aria-valid-attr-value`/`heading-order`，warn 级）
+- 前端测试补 a11y 回归：`ConfirmDialog` 对话框语义/标题描述关联/Esc 取消/焦点归还（4）、`CitationPopup` aria-modal + 标题关联（4）、新增 `app.a11y.test.js` 校验 skip link 与 `main#main-content tabindex=-1`
+- 部署文档 `deploy/README.md` 补充冒烟脚本用法与配置诊断日志说明
+
 
 ### ❌ 尝试但退回
 

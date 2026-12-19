@@ -5,6 +5,7 @@ const config = require('./config');
 const { runMigrations } = require('./db/migration-runner');
 const { isMysqlEnabled, runMysqlMigrations, closeMysql } = require('./db/mysql.service');
 const { logEvent } = require('./services/observability/observability.service');
+const { logConfigDiagnostics } = require('./services/observability/config-snapshot.service');
 const { getRedisRuntime } = require('./services/runtime/redis-runtime.service');
 const { getObjectStorage } = require('./services/storage/object-storage.service');
 const { registerDefaultJobHandlers } = require('./services/jobs/job-handlers.service');
@@ -15,6 +16,7 @@ const { startSpillCleanup, stopSpillCleanup } = require('./services/conversation
 
 async function startWorker() {
   runMigrations();
+  logConfigDiagnostics({ source: 'worker' });
   if (isMysqlEnabled()) await runMysqlMigrations();
   registerDefaultJobHandlers();
   void getRedisRuntime().probe();

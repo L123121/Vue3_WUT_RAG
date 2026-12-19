@@ -63,6 +63,16 @@ module.exports = {
         'tap-targets': ['warn', { minScore: 0.9 }],
         'meta-viewport': ['warn', { minScore: 1 }],
         'document-title': ['warn', { minScore: 1 }],
+        // 2026-12-19 可访问性审计配套断言：按钮/表单/链接可访问名称、图片替代文本、
+        // 文档语言与 ARIA 合法性——防止后续新增交互元素时回归（当前为 warn 不阻断）
+        'button-name': ['warn', { minScore: 1 }],
+        'label': ['warn', { minScore: 1 }],
+        'link-name': ['warn', { minScore: 1 }],
+        'image-alt': ['warn', { minScore: 1 }],
+        'html-has-lang': ['warn', { minScore: 1 }],
+        'aria-allowed-attr': ['warn', { minScore: 1 }],
+        'aria-valid-attr-value': ['warn', { minScore: 1 }],
+        'heading-order': ['warn', { minScore: 0.9 }],
       },
     },
 

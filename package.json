@@ -31,6 +31,7 @@
     "eval:corpus-migrate": "node scripts/rag-eval/migrate-dataset-docids.cjs --write",
     "eval:corpus-reingest": "node scripts/rag-eval/reingest-corpus.mjs",
     "test:watch": "vitest --pool=threads --maxWorkers=1",
+    "smoke": "node scripts/smoke-check.mjs",
     "postinstall": "cd backend && npm install",
     "eval:ragas": "cd scripts/rag-eval && npm run eval:ragas",
     "eval:ragas:export": "cd scripts/rag-eval && npm run eval:ragas:export",
