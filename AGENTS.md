@@ -557,6 +557,15 @@ chat.store（聚合层）→ 页面统一接口
 - 新增 `scripts/a11y-audit.mjs`（`npm run a11y:audit`）：零依赖扫描 `src/**/*.vue` 模板高置信问题——`<img>` 缺 alt、`<button>` 无可读文本/aria-label/title、表单控件无 aria-label/id 且未被 `<label>` 包裹；CI 在 lint 后接入（`--strict` 失败即阻断）
 - 审计文档同步：管理页已过静态可访问名检查；剩余为颜色对比度量化与复杂交互人工审计
 
+**41. 对比度修复 + CSP 真实浏览器验证（2026-12-19）**
+
+- `a11y-audit.mjs` 新增**对比度规则**：仅当前景色与背景色同时出现在同一个 class 时判定（背景靠父级继承无法静态判定，不报）；`:class="[ cond ? 'A' : 'B' ]"` 按引号分组后**组内配对**（三元两分支互斥，跨分支配对是误报）；带 `cursor-not-allowed` 的禁用态按 WCAG 1.4.3 豁免；调色板仅覆盖 slate / gray / wut
+- 规则上线即抓出 7 处真问题并修复：`ChatBox` 快捷命令提示（2.45→7.24）、`ConversationList`/`FavoritesPanel` 计数徽标（2.34→6.92）、`TaskDetail`/`RagFeedback`/`WikiEntry` 徽标（4.34→6.92）、`CodeRunner` 语言标签（3.03→9.93）、`VoiceRecorder` 空闲态按钮（2.08→6.15）、`Login` 根节点继承陷阱（1.13→20.17）
+- ⚠️ 排坑：浅色改深时**必须同时补 `dark:` 配对**——`TaskDetail` 徽标原本无 dark 变体，只把浅色改 `slate-600` 会让深色模式掉到 `slate-600 on gray-800` = 1.94:1，比修复前更糟
+- 新增 `scripts/e2e/csp-verify.cjs`（`npm run csp:verify`，需先 `npm run build`）：用系统 Chrome/Edge 跑真实 `dist/` 产物，CSP 头**直接从 `deploy/nginx.conf` 解析**（不硬编码）；验证 12 项全绿——应用挂载、内联关键 CSS 生效、完整样式表加载、字体由 JS 插入、运行时无内联 `on*`、注入的内联 `on*`/内联 `<script>` 被拦截、页面脚本上下文 `new Function`/`eval` 被拦截、沙箱页可执行用户代码、沙箱无法访问父页面 DOM、沙箱页 CSP 独立放宽
+- ⚠️ 排坑：`page.evaluate()` 走 CDP `Runtime.evaluate`，**默认绕过 CSP**，用它测 `eval` 拦截会得到假阴性（首版脚本 6/7 即栽在这里）；必须在页面自身脚本上下文（加载同源外部脚本 `/__eval_probe.js`）里测
+- 测试：`lint:check` / `a11y:audit` / `typecheck` / `build` 通过；前端 32 文件 245 用例通过
+
 
 ### ❌ 尝试但退回
 

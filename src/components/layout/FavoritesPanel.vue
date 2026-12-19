@@ -57,7 +57,7 @@ const removeFavorite = (fav, event) => {
         <component :is="isExpanded ? ChevronDown : ChevronRight" :size="14" aria-hidden="true" class="text-slate-400 dark:text-slate-500" />
         <Star :size="13" aria-hidden="true" class="text-amber-500 dark:text-amber-400" />
         <span class="text-xs font-bold text-slate-400 dark:text-slate-600 uppercase tracking-wider">收藏</span>
-        <span class="text-[10px] text-slate-400 dark:text-slate-600 bg-slate-100 dark:bg-gray-800 px-1.5 py-0.5 rounded-full">
+        <span class="text-[10px] text-slate-600 dark:text-gray-300 bg-slate-100 dark:bg-gray-800 px-1.5 py-0.5 rounded-full">
           {{ favoritesStore.favorites.length }}
         </span>
       </div>

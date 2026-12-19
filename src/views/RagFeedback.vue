@@ -241,7 +241,7 @@ onMounted(() => fetchFeedback());
                     class="rounded-full bg-cyan-100 px-2.5 py-1 text-xs font-black text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300"
                   >已导出回归</span>
                   <span class="text-xs font-bold text-slate-400 dark:text-gray-500">{{ formatTime(item.createdAt) }}</span>
-                  <span class="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-500 dark:bg-gray-800 dark:text-gray-400">用户 {{ item.userId || '-' }}</span>
+                  <span class="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-600 dark:bg-gray-800 dark:text-gray-300">用户 {{ item.userId || '-' }}</span>
                 </div>
                 <h3 class="line-clamp-2 text-base font-black text-slate-900 dark:text-white">{{ item.question || '（无问题文本）' }}</h3>
                 <p class="mt-2 line-clamp-3 text-sm leading-6 text-slate-600 dark:text-gray-300">{{ item.answer || '（无回答文本）' }}</p>

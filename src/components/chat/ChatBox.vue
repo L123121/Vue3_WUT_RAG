@@ -252,7 +252,7 @@ defineExpose({
               </div>
             </button>
           </div>
-          <div class="px-3 py-1.5 bg-slate-50 dark:bg-gray-900 border-t border-slate-100 dark:border-gray-700 flex items-center gap-3 text-[10px] text-slate-400 dark:text-gray-500">
+          <div class="px-3 py-1.5 bg-slate-50 dark:bg-gray-900 border-t border-slate-100 dark:border-gray-700 flex items-center gap-3 text-[10px] text-slate-600 dark:text-gray-300">
             <span>↑↓ 导航</span>
             <span>Tab 选择</span>
             <span>Esc 关闭</span>

@@ -206,7 +206,7 @@ const getPreview = (conv) => {
         <span class="text-xs font-bold text-slate-400 dark:text-slate-600 uppercase tracking-wider">
           {{ labels.title }}
         </span>
-        <span class="text-[10px] text-slate-400 dark:text-slate-600 bg-slate-100 dark:bg-gray-800 px-1.5 py-0.5 rounded-full">
+        <span class="text-[10px] text-slate-600 dark:text-gray-300 bg-slate-100 dark:bg-gray-800 px-1.5 py-0.5 rounded-full">
           {{ convStore.conversations.length }}
         </span>
       </div>

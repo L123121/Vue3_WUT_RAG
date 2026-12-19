@@ -189,7 +189,7 @@ const editInKnowledgeBase = () => {
           <span
             v-else-if="entry && !entry.simulated && entry.confidence === 0.5"
             title="内容真实但未标注具体来源，建议自行核实后再作为参考"
-            class="rounded-full bg-slate-100 dark:bg-gray-800 px-2 py-0.5 text-slate-500 dark:text-gray-400"
+            class="rounded-full bg-slate-100 dark:bg-gray-800 px-2 py-0.5 text-slate-600 dark:text-gray-300"
           >
             来源未标注，请自行核实
           </span>

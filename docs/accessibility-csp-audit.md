@@ -118,15 +118,47 @@ frame-ancestors 'none'
 
 - 新增 `scripts/a11y-audit.mjs`（`npm run a11y:audit`，CI 已接入）：扫描 `src/**/*.vue` 模板的
   高置信问题——`<img>` 缺 alt、`<button>` 无可读文本/aria-label/title、表单控件既无
-  aria-label/id 也未被 `<label>` 包裹。
+  aria-label/id 也未被 `<label>` 包裹、**同一 class 内前景色与背景色对比度低于 4.5:1**。
 - 管理页补齐：`EvalContentViewer` 评语输入 `aria-label` + 评分按钮 `aria-pressed`；
   `EvalScoring` 评测报告选择 `aria-label`；`RagFeedback` 搜索/筛选 `aria-label`；
   评测与反馈页按钮统一 `type="button"`。
 
+对比度规则的边界（避免误报与误改）：
+
+- 只在前景色与背景色**同时出现在同一个 class** 时判定；背景靠父级继承时静态无法判定，不报。
+- `:class="[ cond ? 'A' : 'B' ]"` 按引号分组后**组内配对**——三元两分支互斥，跨分支配对是误报。
+- WCAG 1.4.3 豁免"非活动 UI 组件"：带 `cursor-not-allowed` 的禁用态不报。
+- 调色板仅覆盖 slate / gray / wut；其它色族不判定。
+
+### 对比度修复记录（2026-12-19）
+
+| 位置 | 修改前 | 修改后 |
+|---|---|---|
+| `ChatBox` 快捷命令提示 | `slate-400` on `slate-50` = 2.45:1 | `slate-600` = 7.24:1 |
+| `ConversationList` / `FavoritesPanel` 计数徽标 | `slate-400` on `slate-100` = 2.34:1 | `slate-600` = 6.92:1 |
+| `TaskDetail` / `RagFeedback` / `WikiEntry` 徽标 | `slate-500` on `slate-100` = 4.34:1 | `slate-600` = 6.92:1 |
+| `CodeRunner` 语言标签 | `gray-500` on `slate-800` = 3.03:1 | `gray-300` = 9.93:1 |
+| `VoiceRecorder` 空闲态按钮 | `slate-400` on `slate-200` = 2.08:1 | `slate-600` = 6.15:1 |
+| `Login` 根节点 | `slate-900` on `slate-950` = 1.13:1 | `text-white` = 20.17:1 |
+
+⚠️ 浅色改深时**必须同时补 `dark:` 配对**：例如 `TaskDetail` 徽标原本没有 dark 变体，
+只把浅色改成 `slate-600` 会让深色模式掉到 `slate-600 on gray-800` = 1.94:1，比修复前更糟。
+
+### CSP 真实浏览器验证（2026-12-19）
+
+新增 `scripts/e2e/csp-verify.cjs`（`npm run csp:verify`，需先 `npm run build`）：
+用系统 Chrome/Edge 跑真实 `dist/` 产物，CSP 头**直接从 `deploy/nginx.conf` 解析**（不硬编码），
+验证 12 项：应用挂载、内联关键 CSS 生效、完整样式表加载、字体由 JS 插入、运行时无内联
+`on*`、注入的内联 `on*` 被拦截、内联 `<script>` 被拦截、页面脚本上下文 `new Function`/`eval`
+被拦截、沙箱页可执行用户代码、沙箱无法访问父页面 DOM、沙箱页 CSP 独立放宽。
+
+> ⚠️ 踩坑：`page.evaluate()` 走 CDP `Runtime.evaluate`，**默认绕过 CSP**，用它测
+> `eval` 拦截会得到假阴性。必须在页面自身脚本上下文（加载同源外部脚本）里测。
+
 ### 已知残留 / 后续可做
 
-- 颜色对比度未逐页用 Lighthouse 量化（部分 `text-slate-400` 小号辅助文字在浅色背景
-  可能低于 4.5:1），若 Lighthouse a11y 分数不达标可统一把辅助文字提至 `slate-500`。
+- 背景靠父级继承的 `text-slate-400` 辅助文字（约 84 处）静态无法判定对比度，
+  需 Lighthouse 实测后按页面收敛；`npm run a11y:audit` 只覆盖可证明的组合。
 - 全部主要弹窗已接入初始聚焦 / 焦点归还 / 焦点陷阱（通用 `useDialogFocus` composable）：
   `ConfirmDialog`、`CitationPopup`、`CodeRunner`、`MobileSidebar`、`AddDocumentModal`、
   知识库预览与删除弹窗。

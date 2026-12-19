@@ -1,5 +1,5 @@
 <template>
-  <div class="login-shell relative min-h-screen overflow-hidden bg-slate-950 text-slate-900 dark:text-white">
+  <div class="login-shell relative min-h-screen overflow-hidden bg-slate-950 text-white dark:text-white">
     <div class="campus-grid absolute inset-0 opacity-70"></div>
     <div class="absolute -left-24 top-10 h-80 w-80 rounded-full bg-wut-500/30 blur-3xl"></div>
     <div class="absolute bottom-0 right-0 h-[30rem] w-[30rem] rounded-full bg-cyan-300/20 blur-3xl"></div>

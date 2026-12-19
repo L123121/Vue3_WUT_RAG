@@ -83,7 +83,7 @@ const involvedSteps = change => props.task.steps.filter(step => change.relatedSt
           <li v-for="(step, index) in task.steps" :key="step.id" class="rounded-xl border p-3" :class="step.id === task.nextStep ? 'border-teal-200 bg-teal-50/30 dark:border-teal-900 dark:bg-teal-900/10' : 'border-slate-100 dark:border-gray-800'">
             <div class="flex items-start gap-2">
               <CheckCircle2 v-if="step.status === 'completed'" :size="20" class="mt-0.5 shrink-0 text-teal-600" />
-              <span v-else class="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] text-slate-500 dark:bg-gray-800">{{ index + 1 }}</span>
+              <span v-else class="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] text-slate-600 dark:bg-gray-800 dark:text-gray-300">{{ index + 1 }}</span>
               <div class="min-w-0 flex-1"><p class="text-sm font-semibold text-slate-800 dark:text-gray-100">{{ step.title }}</p><p class="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-500 dark:text-gray-400">{{ step.detail }}</p></div>
               <button type="button" title="编辑步骤，编辑后重新设为待办" :aria-label="`编辑步骤：${step.title}`" class="text-slate-400 hover:text-teal-700" @click="editStep(step)"><PencilLine :size="14" aria-hidden="true" /></button>
             </div>
