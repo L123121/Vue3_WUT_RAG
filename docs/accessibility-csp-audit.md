@@ -114,6 +114,15 @@ frame-ancestors 'none'
 - 长会话消息（`MessageList.vue`）：滚动容器 `tabindex="0"`（键盘可滚动），
   骨架屏 `aria-hidden`，思考中/重连提示 `role="status" aria-live="polite"`。
 
+### 静态检查门禁（2026-12-19 补充）
+
+- 新增 `scripts/a11y-audit.mjs`（`npm run a11y:audit`，CI 已接入）：扫描 `src/**/*.vue` 模板的
+  高置信问题——`<img>` 缺 alt、`<button>` 无可读文本/aria-label/title、表单控件既无
+  aria-label/id 也未被 `<label>` 包裹。
+- 管理页补齐：`EvalContentViewer` 评语输入 `aria-label` + 评分按钮 `aria-pressed`；
+  `EvalScoring` 评测报告选择 `aria-label`；`RagFeedback` 搜索/筛选 `aria-label`；
+  评测与反馈页按钮统一 `type="button"`。
+
 ### 已知残留 / 后续可做
 
 - 颜色对比度未逐页用 Lighthouse 量化（部分 `text-slate-400` 小号辅助文字在浅色背景
@@ -121,4 +130,5 @@ frame-ancestors 'none'
 - 全部主要弹窗已接入初始聚焦 / 焦点归还 / 焦点陷阱（通用 `useDialogFocus` composable）：
   `ConfirmDialog`、`CitationPopup`、`CodeRunner`、`MobileSidebar`、`AddDocumentModal`、
   知识库预览与删除弹窗。
-- 管理页（运营看板、Agent 任务、评测页）只做了主要输入/按钮名称修补，未逐项审计。
+- 管理页（运营看板、Agent 任务、评测页）已通过静态可访问名检查，但复杂交互（动态表单、
+  错误聚焦、键盘快捷键）尚未逐项人工审计。

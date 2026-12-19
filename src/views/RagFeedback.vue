@@ -131,7 +131,7 @@ onMounted(() => fetchFeedback());
             </div>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button
+            <button type="button"
               @click="fetchFeedback(pagination.page)"
               :disabled="isLoading"
               class="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 transition hover:border-wut-200 hover:bg-wut-50 hover:text-wut-700 disabled:opacity-60 dark:border-gray-700 dark:text-gray-300 dark:hover:border-wut-800 dark:hover:bg-wut-900/20"
@@ -139,7 +139,7 @@ onMounted(() => fetchFeedback());
               <RefreshCw :size="16" :class="{ 'animate-spin': isLoading }" />
               刷新
             </button>
-            <button
+            <button type="button"
               @click="exportCsv"
               class="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-lg shadow-slate-900/10 transition hover:-translate-y-0.5 hover:bg-wut-700 dark:bg-white dark:text-slate-900 dark:hover:bg-cyan-100"
             >
@@ -187,6 +187,7 @@ onMounted(() => fetchFeedback());
             <Search :size="16" class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               v-model="keyword"
+              aria-label="搜索反馈"
               @keyup.enter="fetchFeedback(1)"
               placeholder="搜索问题、回答、来源、用户或 TraceId"
               class="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-wut-300 focus:bg-white focus:ring-2 focus:ring-blue-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:focus:border-wut-700 dark:focus:ring-blue-900/30"
@@ -194,12 +195,13 @@ onMounted(() => fetchFeedback());
           </div>
           <select
             v-model="ratingFilter"
+            aria-label="按评价类型筛选"
             class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-bold text-slate-600 outline-none transition focus:border-wut-300 focus:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
           >
             <option v-for="option in ratingOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
-          <button @click="fetchFeedback(1)" class="rounded-xl bg-wut-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-wut-500/20 transition hover:bg-wut-700">查询</button>
-          <button @click="resetFilters" class="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-500 transition hover:bg-slate-100 dark:text-gray-400 dark:hover:bg-gray-800">重置</button>
+          <button type="button" @click="fetchFeedback(1)" class="rounded-xl bg-wut-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-wut-500/20 transition hover:bg-wut-700">查询</button>
+          <button type="button" @click="resetFilters" class="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-500 transition hover:bg-slate-100 dark:text-gray-400 dark:hover:bg-gray-800">重置</button>
         </div>
       </div>
 
@@ -249,7 +251,7 @@ onMounted(() => fetchFeedback());
                 </div>
               </div>
               <div class="flex shrink-0 gap-2">
-                <button
+                <button type="button"
                   v-if="item.rating === 'dislike' && !item.evalStatus"
                   @click="markForEval(item)"
                   :disabled="evalUpdatingId === item.id"
@@ -257,7 +259,7 @@ onMounted(() => fetchFeedback());
                 >
                   {{ evalUpdatingId === item.id ? '提交中...' : '加入评测集' }}
                 </button>
-                <button
+                <button type="button"
                   @click="expandedId = expandedId === item.id ? '' : item.id"
                   class="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-500 transition hover:border-wut-200 hover:bg-wut-50 hover:text-wut-700 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-wut-900/20"
                 >
@@ -282,14 +284,14 @@ onMounted(() => fetchFeedback());
       <div class="mt-5 flex items-center justify-between text-sm text-slate-500 dark:text-gray-400">
         <span>共 {{ pagination.total }} 条，第 {{ pagination.page }} / {{ pagination.totalPages }} 页</span>
         <div class="flex gap-2">
-          <button
+          <button type="button"
             @click="fetchFeedback(pagination.page - 1)"
             :disabled="pagination.page <= 1 || isLoading"
             class="rounded-xl border border-slate-200 px-4 py-2 font-bold transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
           >
             上一页
           </button>
-          <button
+          <button type="button"
             @click="fetchFeedback(pagination.page + 1)"
             :disabled="pagination.page >= pagination.totalPages || isLoading"
             class="rounded-xl border border-slate-200 px-4 py-2 font-bold transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"

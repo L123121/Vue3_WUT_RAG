@@ -29,7 +29,7 @@ defineEmits(['setScore', 'prev', 'next', 'updateComment']);
 
     <!-- 导航 -->
     <div class="flex items-center justify-between mb-4">
-      <button @click="$emit('prev')" :disabled="currentIndex === 0"
+      <button type="button" @click="$emit('prev')" :disabled="currentIndex === 0"
         class="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-200 dark:bg-gray-700 disabled:opacity-30 hover:bg-gray-300 dark:hover:bg-gray-600 transition">
         <ChevronLeft :size="16" /> 上一条
       </button>
@@ -42,7 +42,7 @@ defineEmits(['setScore', 'prev', 'next', 'updateComment']);
         <span class="px-2 py-0.5 rounded text-xs bg-wut-100 text-wut-700">{{ currentItem.category }}</span>
         <span class="text-xs text-gray-400">{{ currentItem.id }}</span>
       </div>
-      <button @click="$emit('next')" :disabled="currentIndex >= totalItems - 1"
+      <button type="button" @click="$emit('next')" :disabled="currentIndex >= totalItems - 1"
         class="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-200 dark:bg-gray-700 disabled:opacity-30 hover:bg-gray-300 dark:hover:bg-gray-600 transition">
         下一条 <ChevronRight :size="16" />
       </button>
@@ -120,7 +120,8 @@ defineEmits(['setScore', 'prev', 'next', 'updateComment']);
       <h3 class="text-sm font-semibold text-gray-500 mb-3">人工打分（1-5 分）</h3>
       <div class="flex items-center gap-4 mb-4">
         <div class="flex gap-2">
-          <button v-for="score in 5" :key="score" @click="$emit('setScore', currentItem.id, score)"
+          <button type="button" v-for="score in 5" :key="score" @click="$emit('setScore', currentItem.id, score)"
+            :aria-label="`${score} 分`" :aria-pressed="humanScores[currentItem.id] === score"
             class="w-12 h-12 rounded-xl text-lg font-bold transition-all"
             :class="humanScores[currentItem.id] === score
               ? 'bg-yellow-400 text-white shadow-lg scale-110'
@@ -137,6 +138,7 @@ defineEmits(['setScore', 'prev', 'next', 'updateComment']);
       </div>
       <textarea
         :value="comments[currentItem.id] || ''"
+        aria-label="评语（可选）"
         class="w-full p-3 border border-gray-200 dark:border-gray-600 rounded-lg bg-gray-50 dark:bg-gray-700 text-sm resize-none"
         rows="2"
         placeholder="评语（可选）..."
@@ -146,17 +148,17 @@ defineEmits(['setScore', 'prev', 'next', 'updateComment']);
 
     <!-- 快捷操作 -->
     <div class="flex items-center justify-between">
-      <button @click="$emit('prev')" :disabled="currentIndex === 0"
+      <button type="button" @click="$emit('prev')" :disabled="currentIndex === 0"
         class="flex items-center gap-1 px-4 py-2 rounded-lg bg-gray-200 dark:bg-gray-700 disabled:opacity-30 hover:bg-gray-300 dark:hover:bg-gray-600 transition">
         <ChevronLeft :size="16" /> 上一条
       </button>
       <div class="flex gap-2">
-        <button v-if="humanScores[currentItem.id]" @click="$emit('next')"
+        <button type="button" v-if="humanScores[currentItem.id]" @click="$emit('next')"
           class="flex items-center gap-1 px-6 py-2 rounded-lg bg-wut-600 text-white hover:bg-wut-700 transition">
           打分并下一条 <ChevronRight :size="16" />
         </button>
       </div>
-      <button @click="$emit('next')" :disabled="currentIndex >= totalItems - 1"
+      <button type="button" @click="$emit('next')" :disabled="currentIndex >= totalItems - 1"
         class="flex items-center gap-1 px-4 py-2 rounded-lg bg-gray-200 dark:bg-gray-700 disabled:opacity-30 hover:bg-gray-300 dark:hover:bg-gray-600 transition">
         下一条 <ChevronRight :size="16" />
       </button>

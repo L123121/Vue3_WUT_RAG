@@ -89,6 +89,10 @@ jobs:
       - name: Lint
         run: npm run lint:check
 
+      # 前端模板可访问性静态检查（img alt / 按钮可访问名 / 表单控件可访问名）
+      - name: Accessibility static audit
+        run: npm run a11y:audit
+
       - name: Typecheck
         run: npm run typecheck
 

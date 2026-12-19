@@ -551,6 +551,12 @@ chat.store（聚合层）→ 页面统一接口
 - 顺带修复 `_parseMetadata`：SQLiteStore 已把 JSON 字符串解析成对象时直接返回，避免二次 `JSON.parse` 抛错导致 metadata 丢失
 - 测试：新增 `document-summary-index.test.js`(4：SQL 分页不调 hmget / 旧库回填 / 删除清理 / metadata 双形态)；`migration-runner.test.js` 更新为 5 个 migration；`document.service`(11) + `store-hmget`(3) 通过
 
+**40. 管理页可访问性收尾 + 模板静态检查门禁（2026-12-19）**
+
+- 管理页补可访问名：`EvalContentViewer` 评语 `aria-label` + 评分按钮 `aria-label`/`aria-pressed`；`EvalScoring` 已导入评测下拉 `aria-label`；`RagFeedback` 搜索框/评价筛选 `aria-label`；评测/反馈页按钮统一 `type="button"`
+- 新增 `scripts/a11y-audit.mjs`（`npm run a11y:audit`）：零依赖扫描 `src/**/*.vue` 模板高置信问题——`<img>` 缺 alt、`<button>` 无可读文本/aria-label/title、表单控件无 aria-label/id 且未被 `<label>` 包裹；CI 在 lint 后接入（`--strict` 失败即阻断）
+- 审计文档同步：管理页已过静态可访问名检查；剩余为颜色对比度量化与复杂交互人工审计
+
 
 ### ❌ 尝试但退回
 

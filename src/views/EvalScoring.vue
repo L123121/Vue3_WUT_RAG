@@ -91,6 +91,7 @@ onUnmounted(() => {
         <div class="flex flex-wrap gap-1.5">
           <select
             v-if="importedReports.length > 0"
+            aria-label="选择已导入的评测报告"
             class="px-3 py-2 bg-white dark:bg-gray-800 border border-slate-200 dark:border-gray-700 rounded-lg text-sm text-gray-700 dark:text-gray-200"
             @change="selectImportedReport($event.target.value)"
           >
@@ -107,17 +108,17 @@ onUnmounted(() => {
             导入评测报告
             <input type="file" accept=".json" @change="importFile" class="hidden" />
           </label>
-          <button v-if="currentReportId && evalData" @click="saveScores" :disabled="saving"
+          <button type="button" v-if="currentReportId && evalData" @click="saveScores" :disabled="saving"
             class="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-60 transition">
             <Save :size="16" />
             {{ saving ? '保存中...' : '保存打分' }}
           </button>
-          <button v-if="evalData" @click="exportScores"
+          <button type="button" v-if="evalData" @click="exportScores"
             class="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition">
             <Download :size="16" />
             导出打分
           </button>
-          <button v-if="evalData" @click="showStats = !showStats"
+          <button type="button" v-if="evalData" @click="showStats = !showStats"
             class="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition">
             <FileJson :size="16" />
             统计
@@ -134,11 +135,11 @@ onUnmounted(() => {
     <!-- Tab 切换 -->
     <div class="max-w-5xl mx-auto mb-4">
       <div class="flex items-center gap-1 bg-white dark:bg-gray-800 p-1 rounded-lg border border-slate-200 dark:border-gray-700 w-fit">
-        <button @click="switchTab(false)"
+        <button type="button" @click="switchTab(false)"
           :class="['px-4 py-1.5 rounded-md text-sm font-medium transition-all', !metricsTab ? 'bg-wut-600 text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300']">
           评测内容
         </button>
-        <button v-if="authStore.isAdmin" @click="switchTab(true)"
+        <button type="button" v-if="authStore.isAdmin" @click="switchTab(true)"
           :class="['px-4 py-1.5 rounded-md text-sm font-medium transition-all flex items-center gap-1.5', metricsTab ? 'bg-emerald-600 text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300']">
           <Gauge :size="14" />
           系统指标

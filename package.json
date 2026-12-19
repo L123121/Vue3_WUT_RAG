@@ -32,6 +32,7 @@
     "eval:corpus-reingest": "node scripts/rag-eval/reingest-corpus.mjs",
     "test:watch": "vitest --pool=threads --maxWorkers=1",
     "smoke": "node scripts/smoke-check.mjs",
+    "a11y:audit": "node scripts/a11y-audit.mjs --strict",
     "postinstall": "cd backend && npm install",
     "eval:ragas": "cd scripts/rag-eval && npm run eval:ragas",
     "eval:ragas:export": "cd scripts/rag-eval && npm run eval:ragas:export",
