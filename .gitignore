@@ -75,3 +75,6 @@ arrow.tar.gz
 .claude/
 .workbuddy/
 backend/src/data/
+
+# 向量库初始化标记（本地运行时生成，0 字节空文件）
+.qdrant-initialized
