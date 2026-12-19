@@ -543,6 +543,14 @@ chat.store（聚合层）→ 页面统一接口
 - `embedding.service.js`（673 → 553 行）：BM25 参数、停用词、`SparseStats`、语料统计单例、`tokenize/localSparse/buildSparseStats/hashStr` 抽到 `embedding-sparse.service.js`；`EmbeddingService` 方法委托，原导出符号（`SparseStats`/`getSparseStats`/`setSparseStats`）保持不变；缓存 key 的统计版本号改走 `getSparseStatsVersion()`
 - 测试：`addDocumentModal` 补对话框语义/聚焦/Esc/Tab 用例（5）；新增 `knowledgeBase.dialogs.test.js`(2)；`embedding.service.test.js`(17) + `indexing.chunking.test.js`(13) 通过
 
+**39. 文档列表分页下推：摘要索引表 + SQL 分页（2026-12-19）**
+
+- 新增 migration `005_document_summaries.sql`：`document_summaries(id PK, category, created_at, summary_json)` + `(created_at DESC)` / `(category, created_at DESC)` 索引；`SQLiteStore._initSchema` 同步建表保证未跑 migration 的测试/旧库也能用
+- `SQLiteStore` 新增文档摘要索引方法：`upsertDocumentSummary` / `deleteDocumentSummary` / `countDocumentSummaries` / `listDocumentSummaryIds` / `listDocumentSummaries({category, page, limit})`（SQL `ORDER BY created_at DESC, id ASC LIMIT/OFFSET` + COUNT）
+- `DocumentService`：`addDocument`（含索引 ready/failed 状态更新）同步写摘要；`deleteDocument` 清理摘要；`_ensureSummaryIndex()` 对比 `documents:all` 与摘要 ID 集合，旧库首次列表自动回填一次（并清理残留）；`listDocuments` 优先走 SQL 分页（不再 `hmget` 全量摘要），不支持摘要方法的存储回退原内存路径
+- 顺带修复 `_parseMetadata`：SQLiteStore 已把 JSON 字符串解析成对象时直接返回，避免二次 `JSON.parse` 抛错导致 metadata 丢失
+- 测试：新增 `document-summary-index.test.js`(4：SQL 分页不调 hmget / 旧库回填 / 删除清理 / metadata 双形态)；`migration-runner.test.js` 更新为 5 个 migration；`document.service`(11) + `store-hmget`(3) 通过
+
 
 ### ❌ 尝试但退回
 

@@ -247,6 +247,7 @@ class DocumentService {
 
     await this.store.hset(`document:${docId}`, docMetadata);
     await this.store.sadd('documents:all', docId);
+    await this._upsertSummary(docMetadata);
     if (dedupEnabled) {
       await this.store.sadd(this._hashKey(contentHash), docId);
     }
@@ -268,11 +269,19 @@ class DocumentService {
         }
 
         const vectorMessage = `已生成 ${indexedChunkCount} 个向量`;
+        const vectorUpdatedAt = Date.now();
         await this.store.hset(`document:${docId}`, {
           vectorStatus: VECTOR_STATUS.READY,
           vectorMessage,
-          vectorUpdatedAt: Date.now(),
+          vectorUpdatedAt,
           indexedChunkCount,
+          chunkCount: indexedChunkCount,
+        });
+        await this._upsertSummary({
+          ...this._summaryOf(docMetadata),
+          vectorStatus: VECTOR_STATUS.READY,
+          vectorMessage,
+          vectorUpdatedAt,
           chunkCount: indexedChunkCount,
         });
         // 索引完成后再刷新一次 corpus 版本：清掉索引窗口期内写入的"缺新文档"候选缓存
@@ -286,10 +295,17 @@ class DocumentService {
       })
       .catch(async err => {
         const vectorMessage = err.message || '向量索引失败';
+        const vectorUpdatedAt = Date.now();
         await this.store.hset(`document:${docId}`, {
           vectorStatus: VECTOR_STATUS.FAILED,
           vectorMessage,
-          vectorUpdatedAt: Date.now(),
+          vectorUpdatedAt,
+        });
+        await this._upsertSummary({
+          ...this._summaryOf(docMetadata),
+          vectorStatus: VECTOR_STATUS.FAILED,
+          vectorMessage,
+          vectorUpdatedAt,
         });
         this._markCorpusChanged('document_index_failed', docId);
         logEvent('error', 'document_vector_index_failed', { docId, message: vectorMessage });
@@ -363,6 +379,7 @@ class DocumentService {
 
     await this.store.del(`document:${docId}`);
     await this.store.srem('documents:all', docId);
+    await this._deleteSummary(docId);
     if (typeof this.store.hget === 'function' && typeof this.store.hdel === 'function') {
       try {
         const { WikiService } = require('../wiki/wiki.service');
@@ -434,15 +451,96 @@ class DocumentService {
         if (typeof this.store.hset === 'function') {
           Promise.resolve(this.store.hset(`document:${meta.id}`, { sourceRevision: revision })).catch(() => {});
         }
+        await this._upsertSummary(meta);
       } catch (err) {
         logEvent('warn', 'document_source_revision_backfill_failed', { docId: meta.id, error: err.message });
       }
     }
   }
 
+  // ==================== 文档摘要索引（分页下推） ====================
+
+  _summarySupported() {
+    return typeof this.store.upsertDocumentSummary === 'function'
+      && typeof this.store.listDocumentSummaries === 'function'
+      && typeof this.store.deleteDocumentSummary === 'function'
+      && typeof this.store.listDocumentSummaryIds === 'function';
+  }
+
+  /** 只保留列表页需要的摘要字段（不含正文） */
+  _summaryOf(meta) {
+    const summary = {};
+    for (const field of DOC_LIST_FIELDS) {
+      if (meta && meta[field] !== undefined && meta[field] !== null) summary[field] = meta[field];
+    }
+    return summary;
+  }
+
+  async _upsertSummary(meta) {
+    if (!meta || !meta.id || typeof this.store.upsertDocumentSummary !== 'function') return;
+    try {
+      await this.store.upsertDocumentSummary(this._summaryOf(meta));
+    } catch (err) {
+      logEvent('warn', 'document_summary_upsert_failed', { docId: meta.id, error: err.message });
+    }
+  }
+
+  async _deleteSummary(docId) {
+    if (typeof this.store.deleteDocumentSummary !== 'function') return;
+    try {
+      await this.store.deleteDocumentSummary(docId);
+    } catch (err) {
+      logEvent('warn', 'document_summary_delete_failed', { docId, error: err.message });
+    }
+  }
+
+  /**
+   * 保证摘要索引与 documents:all 同步（旧库升级/手工改动后首次列表会重建一次）。
+   * 同步后返回 true，调用方可直接走 SQL 分页；存储不支持或异常返回 false 走内存回退。
+   */
+  async _ensureSummaryIndex() {
+    if (!this._summarySupported()) return false;
+    try {
+      const [summaryIds, docIds] = await Promise.all([
+        this.store.listDocumentSummaryIds(),
+        this.store.smembers('documents:all'),
+      ]);
+      const summarySet = new Set(summaryIds);
+      const docSet = new Set(docIds);
+      const synced = summaryIds.length === docIds.length
+        && docIds.every(id => summarySet.has(id));
+      if (synced) return true;
+
+      const metas = await this._readDocListMetas(docIds);
+      await this._backfillSourceRevisions(metas);
+      for (const meta of metas) {
+        if (meta?.id) await this._upsertSummary(meta);
+      }
+      // 清理已删除文档残留的摘要
+      for (const id of summaryIds) {
+        if (!docSet.has(id)) await this._deleteSummary(id);
+      }
+      return true;
+    } catch (err) {
+      logEvent('warn', 'document_summary_index_sync_failed', { error: err.message });
+      return false;
+    }
+  }
+
   async listDocuments(options = {}) {
     const { category, page = 1, limit = 20 } = options;
 
+    // 优先走摘要索引 SQL 分页（不读正文、不把全量摘要读进内存）
+    if (this._summarySupported() && await this._ensureSummaryIndex()) {
+      const { items, total } = await this.store.listDocumentSummaries({ category, page, limit });
+      await this._backfillSourceRevisions(items);
+      return {
+        documents: items.map(d => this._normalizeDocMeta(d, { includeContent: false })),
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      };
+    }
+
+    // 回退：内存过滤/排序/分页（非 SQLite 存储实现或无摘要索引方法时）
     const docIds = await this.store.smembers('documents:all');
     const metas = await this._readDocListMetas(docIds);
     await this._backfillSourceRevisions(metas);
@@ -504,6 +602,9 @@ class DocumentService {
   }
 
   _parseMetadata(raw) {
+    if (!raw) return {};
+    // SQLiteStore.hgetall/hmget 会把 JSON 字符串解析成对象；直接返回避免二次 JSON.parse 失败
+    if (typeof raw === 'object') return raw;
     try {
       return JSON.parse(raw);
     } catch {

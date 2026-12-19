@@ -96,6 +96,16 @@ class SQLiteStore {
         value TEXT,
         PRIMARY KEY (key, idx)
       );
+      CREATE TABLE IF NOT EXISTS document_summaries (
+        id           TEXT PRIMARY KEY,
+        category     TEXT NOT NULL DEFAULT '',
+        created_at   INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_document_summaries_created
+        ON document_summaries (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_document_summaries_category_created
+        ON document_summaries (category, created_at DESC);
     `);
   }
 
@@ -432,6 +442,51 @@ class SQLiteStore {
   }
 
   _hdel(key, field) { return this._stmt.hdel.run(key, field).changes; }
+
+  // ==================== 文档摘要索引（分页下推） ====================
+  // 文档正文仍在 hash 表（document:<id>）；这里只维护列表页需要的摘要字段，
+  // 让 listDocuments 能用 SQL ORDER BY + LIMIT/OFFSET 直接分页。
+
+  async upsertDocumentSummary(doc) {
+    if (!doc || !doc.id) return 0;
+    return this._db.prepare(`
+      INSERT INTO document_summaries (id, category, created_at, summary_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        category = excluded.category,
+        created_at = excluded.created_at,
+        summary_json = excluded.summary_json
+    `).run(String(doc.id), String(doc.category || ''), Number(doc.createdAt) || 0, JSON.stringify(doc)).changes;
+  }
+
+  async deleteDocumentSummary(id) {
+    return this._db.prepare('DELETE FROM document_summaries WHERE id = ?').run(String(id)).changes;
+  }
+
+  async countDocumentSummaries() {
+    return this._db.prepare('SELECT COUNT(*) AS cnt FROM document_summaries').get().cnt;
+  }
+
+  async listDocumentSummaryIds() {
+    return this._db.prepare('SELECT id FROM document_summaries').all().map((r) => r.id);
+  }
+
+  async listDocumentSummaries({ category, page = 1, limit = 20 } = {}) {
+    const safeLimit = Math.max(1, Number.parseInt(limit, 10) || 20);
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const offset = (safePage - 1) * safeLimit;
+    const where = category ? 'WHERE category = ?' : '';
+    const params = category ? [String(category)] : [];
+    const total = this._db.prepare(`SELECT COUNT(*) AS cnt FROM document_summaries ${where}`).get(...params).cnt;
+    const rows = this._db.prepare(
+      `SELECT summary_json FROM document_summaries ${where} ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?`
+    ).all(...params, safeLimit, offset);
+    const items = [];
+    for (const row of rows) {
+      try { items.push(JSON.parse(row.summary_json)); } catch { /* 损坏摘要跳过 */ }
+    }
+    return { items, total };
+  }
 
   _del(key) {
     let c = 0;
