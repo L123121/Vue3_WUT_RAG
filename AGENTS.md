@@ -2,66 +2,98 @@
 
 ## 项目概述
 
-武理小精灵是一个基于 RAG 的武汉理工大学校园知识问答系统。前端 Vue 3 + Pinia SPA，后端 Express，向量库默认 Qdrant 独立服务（2026-08-10 起，本地文件持久化版保留可切换），Embedding BGE-small-zh（本地 ONNX），Reranker BGE-reranker-base（本地 ONNX cross-encoder），LLM StepFun step-3.7-flash，评测独立使用 step-3.5-flash + 独立 API Key。
+武理小精灵是一个基于 RAG 的武汉理工大学校园知识问答系统（前端 Vue 3 + Pinia SPA，后端 Express）。
+
+- **向量库**：Qdrant 独立服务，**唯一向量后端**（本地文件持久化版已移除）。版本锁定 **1.12.5**（1.13+ 的 on_disk 格式不兼容存量数据）；本地开发在 WSL 原生文件系统运行（`/mnt/d` 的 9p 文件系统上 mmap 不可靠）
+- **Embedding / Reranker**：本地 ONNX，`bge-small-zh-v1.5`（512d 稠密 + BM25 稀疏）+ `bge-reranker-base` cross-encoder；权重 dtype 按缓存中实际存在的变体解析（`utils/onnx-model-variant.js`）。除生成环节外 RAG 链路零模型 API 调用
+- **关系数据 / 键值**：MySQL 默认（用户/会话/任务/附件/反馈），知识库与记忆等键值走 SQLite；无 MySQL 时 `DATABASE_BACKEND=sqlite`（本地开发即用此档）
+- **LLM**：OpenAI 兼容 Provider 可切换，代码默认 `step-3.7-flash`；**本地开发实际走本机 Magpie 网关**（`http://127.0.0.1:3425/v1`，路由组 `group/flash-easy`）。阿里云 ECS 已到期，生产环境归零，当前只有本地验证环境（无 nginx，后端端口 3600）
+- **结构化决策**：JEV `NeoHorse-Jev-4B`（tokenrhythm.studio）参与 chat/rag/agent 路由，**默认开启**（只有显式 `JEV_DECISION_ENABLED=false` 才关；未配 Key 时自动空转回退基线）；本地 `.env` 设 `shadow` 只比对不阻塞
+- **OCR / 评测 / TTS**：Provider 各自独立绑定 —— OCR tokenrhythm `qwen3.8-flash`；评测 judge StepFun `step-3.5-flash` + 独立 Key；TTS StepFun `stepaudio-2.5-tts`
+- **语料口径**：`ragdata/` 中有 15 份文件自带 `source: 模拟数据（演示用）` 标注（虚构内容，非官方渠道），所有指标衡量的是**链路表现**而非校园信息真实性；评测语料清单 `scripts/rag-eval/corpus-manifest.json` 共 29 篇，本地知识库已对齐（29 篇 / 重建后约 7.6k chunks）
 
 ## 整体架构
 
 ```mermaid
 graph TB
     subgraph 前端 [Vue 3 SPA]
-        Views[页面层]
-        Stores[Pinia 三层]
-        Composables[逻辑层]
-        API[API 层]
+        Views[页面层<br/>AIChat / Wiki / KnowledgeBase / Campus / Eval / Ops]
+        Stores[Pinia<br/>conversation + message 双 store<br/>auth / favorites / theme / toast]
+        Composables[逻辑层<br/>useStreaming / useMessageActions / useWiki]
+        API[API 层<br/>SSE + REST]
     end
 
     subgraph 后端 [Express]
-        Routes[路由]
-        Services[15+ 服务]
-        Middleware[中间件]
-        Agent[Agent 层<br/>意图路由 + 工具调度]
+        Routes[路由 + 控制器]
+        Middleware[中间件<br/>鉴权 / CSRF / 限流 / 配额 / 成本门禁]
+        Orchestrator[ConversationOrchestrator<br/>路由 + 记忆注入 + Finalize 收敛]
+        Agent[Agent 层<br/>fastRoute + JEV 决策 + L2 工具调度]
+        Rag[RAG 层<br/>检索管道 + 生成 + grounding]
+        Services[93 个服务模块<br/>knowledge / rag / agent / llm / memory / wiki / campus / observability]
     end
 
     subgraph 基础设施
-        VectorFile[(本地向量文件 data/vectors.json)]
-        Qdrant[(Qdrant 独立服务)]
-        SQLite[(MySQL 默认 / SQLite 键值)]
-        StepFun[StepFun API]
-        JudgeAPI[StepFun 独立 Key]
+        Qdrant[(Qdrant 1.12.5<br/>唯一向量后端)]
+        MySQL[(MySQL 默认<br/>关系数据)]
+        SQLite[(SQLite<br/>键值 / 记忆 / 文档摘要索引)]
+        Magpie[Magpie 本机网关<br/>group/flash-easy]
+        JEV[JEV NeoHorse-Jev-4B<br/>tokenrhythm]
+        JudgeAPI[StepFun judge<br/>独立 Key]
+        OCR[OCR qwen3.8-flash<br/>tokenrhythm]
+        TTS[StepFun TTS]
     end
 
-    前端 -->|HTTP / SSE| 后端
-    后端 --> VectorFile
-    后端 --> Qdrant
-    后端 --> SQLite
-    后端 --> StepFun
-    后端 -->|评测| JudgeAPI
+    前端 -->|HTTP / SSE| Routes
+    Routes --> Middleware
+    Middleware --> Orchestrator
+    Orchestrator --> Agent
+    Orchestrator --> Rag
+    Agent --> JEV
+    Agent --> Services
+    Rag --> Qdrant
+    Rag --> Magpie
+    Services --> MySQL
+    Services --> SQLite
+    Routes -->|评测| JudgeAPI
+    Services -->|图片/扫描件| OCR
+    Routes -->|朗读| TTS
 ```
 
 ## 架构
 
-### 当前检索链路（2026-08-10）
+### 当前检索链路（2026-12-20）
 
 ```
 用户提问
+  ↓ 意图路由（fastRoute 零成本规则优先；未命中才走 JEV / LLM 分类 / chat 兜底）
+  ↓ route=rag 才进入检索
+查询变体扩展：原问题 + 多轮指代改写 + 跨文档实体分解（默认开）
+             + HyDE / Step-Back（默认关，灰度）
   ↓
-BGE-small-zh ONNX → 稠密 512d + n-gram 稀疏向量（整数 key 哈希）
+BGE-small-zh ONNX → 稠密 512d + BM25 稀疏（idf + 长度归一化，整数 key 哈希）
   ↓
-Qdrant 独立服务检索 (topK=50)（唯一后端，本地文件持久化版已移除）
-  融合：weighted（0.6·dense + 0.4·sparse，通道内归一化，官方评测 80.7% recall 优于 RRF 74.5%）
+Qdrant 检索 topK=50（唯一后端）；docId/category 关键词索引过滤
+  融合：weighted 0.6·dense + 0.4·sparse，**通道内归一化**（否则稀疏原始分碾压稠密）
   ↓
-50 句子 → 按 parentId 归并 → ~15 个父段落
+50 子块 → 按 parentId 归并 → ~15-20 个父段落
   ↓
-BGE-reranker-base cross-encoder 逐对打分 → sigmoid
+BGE-reranker-base cross-encoder 逐对打分 → sigmoid（最多 20 候选，分数断层时提前收窄）
   ↓
-自适应截断（断崖>0.05 + 低分<0.3 + 硬上限=rerankTopK）
+自适应截断（knee：取分数曲线最大落差处；低分过滤 + 硬上限 min(rerankTopK, 类型上限)）
   ↓
-二级排序 (docId, parentIdx)
+MMR 去重（相似度剔除仅限同 docId 内，跨文档高度相似不剔除）
   ↓
-上下文组装 max 6000 字
+二级排序 (docId, parentIdx) → 上下文组装 max 6000 字
   ↓
-StepFun step-3.7-flash → 回复 + sources
+LLM（本地为 Magpie group/flash-easy）→ 回复 + [N] 行内引用 + sources
+  ↓
+grounding 句级 bigram 覆盖率（旁路标注）→ 可选 faithfulness 门禁（默认 off）
+  ↓
+SSE：content / sources / grounding / usage / followups / trace
 ```
+
+> 历史口径（保留备查）：2026-08-10 版本为「断崖 >0.05 命中即截断 + 低分 <0.3」，
+> 且融合曾无通道内归一化。两处均已在第 22 / 43 轮修复，细节见调优历程。
 
 ### 父子段落架构
 
@@ -79,33 +111,48 @@ Markdown 表格 ≤5 数据行整表一个子块、大表按行切且每行带�
 ### 状态管理架构
 
 ```
-chat.store（聚合层）→ 页面统一接口
-  ├─ conversation.store（会话数据：列表、缓存、后端同步）
-  └─ message.store（流式过程：loading、streamingId、发送/重试/中断）
-       └─ useStreaming composable（SSE 解析、RAF 合并、重连、后台 Tab 兜底）
+页面直接用两个真身 store（chat.store 聚合门面已删除）
+  ├─ conversation.store（会话数据：列表、缓存、后端同步、消息索引）
+  └─ message.store（流式过程：isLoading、streamingId、发送/重试/中断）
+       ├─ useStreaming composable（SSE 解析、RAF 合并、重连、后台 Tab 兜底、活动型超时）
+       └─ useMessageActions（删除/反馈/清空）
+依赖反转：message.store 把「流式进行中 + 中止能力」注册给 conversation.store
+（registerStreamGuard），消除 conversation → message → useStreaming → conversation 循环
+辅助 store：auth / favorites / theme / toast
 ```
 
-### Agent 架构（V2.0：意图路由 + 工具调度）
+### Agent 架构（V2.0：意图路由 + JEV 决策 + 工具调度）
 
 > 2026-07-21 曾移除早期 Agent 系统（存档 `D:\武理小精灵_agent_存档`），V2.0 重新引入并裁剪。
-> 当前状态：工具调度默认启用，`AGENT_TOOL_ENABLED=false` 可一键回退 RAG；意图路由默认开，LLM 分类仍默认关（避免每条消息多一次分类调用）。
+> 当前状态：工具调度默认启用，`AGENT_TOOL_ENABLED=false` 可一键回退 RAG；意图路由默认开，LLM 分类默认关；
+> **JEV 决策默认开启**（第 44 轮恢复），未配 Key 自动空转，本地 `.env` 用 `shadow` 只比对不阻塞。
 
 ```
 用户消息
-  ↓ 意图路由 intent-router.service.js
-  ├─ fastRoute（零成本 ~0ms，不调 LLM）
-  │    问候/感谢/告别 → route: chat（纯 LLM，不触发检索）
-  │    明确多步任务（规划/分析/对比/权衡…）→ route: agent
+  ↓ ConversationOrchestrator.routeIntent
+  ├─ fastRoute（零成本 ~0ms，命中即返回，不调 JEV / LLM，保护首包）
+  │    问候/感谢/告别 → chat（纯 LLM，不触发检索）
+  │    个人记忆召回（我的偏好/上次说过/还记得我…）→ agent（走 search_memory）
+  │    明确多步任务（规划/分析/对比/权衡…）→ agent
+  │    校园/课程/文档知识词（KNOWLEDGE_PATTERNS）→ rag
   │    其余模糊意图 → null（不硬路由，减少误判面）
-  ├─ classify（LLM 分类兜底，INTENT_CLASSIFY_ENABLED=true 才启用）
-  │    15s 超时 + JSON 解析失败 → 兜底，不阻塞
-  └─ 兜底 _fallbackRoute → route: chat（未命中高置信知识意图时不强制检索）
+  ├─ JEV 决策（fastRoute 未命中且 enabled/available 时）
+  │    mode=shadow  → 基线路由照常返回，后台记 jev_shadow_decision(agreement)
+  │    mode=canary  → 基线与 JEV 并行，按 rolloutPercent 稳定分桶放量
+  │    mode=enforce → JEV choice 决策覆盖路由（低于 minConfidence 0.55 回落基线）
+  │    403 灰度未放量 → 冷却 5min 内 shouldEvaluate=false，静默走基线
+  ├─ classify（LLM 分类兜底，INTENT_CLASSIFY_ENABLED=true 才启用，15s 超时不阻塞）
+  └─ 兜底 _fallbackRoute → chat（未命中高置信知识意图时不强制检索）
   ↓
-  ConversationOrchestrator 注入持久记忆并统一编排：
-  route=chat  → AiService 纯 LLM
-  route=agent → AgentService 工具调度（L2 有界多轮）
-  route=rag   → RagService 检索管道（Wiki/Qdrant 混合，Wiki stale 时自动排除）
-  SSE 事件：intent / tool_call / tool_result / trace（前端展示"自动路由：知识库检索"）
+  ConversationOrchestrator 统一编排 + 记忆 + Finalize 收敛：
+  route=chat  → AiService 纯 LLM（注入完整记忆 system history）
+  route=agent → AgentService L2 工具调度（不自动注入历史记忆，仅透传画像；
+                历史记忆由模型按需调 search_memory 拉取）
+  route=rag   → RagService 检索管道（Wiki/Qdrant 混合，Wiki stale 时自动排除；
+                可选 Agentic RAG 改写重检索阶段，AGENTIC_RAG_ENABLED 默认关）
+  Agent 失败 → 自动降级 RAG（并补回完整记忆注入）
+  finally _finalizeTurn：正常/中断/异常统一落记忆 + conversation_turn_finalized 日志
+  SSE 事件：intent / tool_call / tool_result / sources / content / grounding / usage / trace
 ```
 
 **L2 有界多轮工具调度（agent.service.js，maxToolRounds=2）**
@@ -122,83 +169,115 @@ chat.store（聚合层）→ 页面统一接口
   └─ 每轮决策/执行超时 15s（AGENT_DECIDE_TIMEOUT_MS / AGENT_TOOL_TIMEOUT_MS）
 ```
 
-**工具注册表（agent-tools.js + tool-registry.service.js，可扩展）**
+**工具注册表（`agent/agent-tools.service.js` + `agent/tool-registry.service.js`，可扩展）**
 
 | 工具 | 能力 | 超时 |
 |------|------|------|
-| `search_knowledge_base` | 复用 rag.service 全链路检索（支持 category 过滤） | 15s |
-| `read_tool_artifact` | 按 opaque artifactId 读取当前运行的大型工具结果 | 3s |
+| `search_knowledge_base` | 复用 rag.service `retrieveOnly`（只检索不生成，避免双重 LLM），支持 category 过滤 | 15s |
+| `read_tool_artifact` | 按 opaque artifactId 读取当前运行的大型工具结果（owner/run 校验） | 3s |
+| `search_memory` | 按需检索当前登录用户的长期记忆（scope=all/long_term/short_term；schema 不含 userId，身份只取服务端 context） | 15s |
 
-计算器 `calculate` 已于 2026-10-21 移除（使用价值低，算术问题走 chat 由 LLM 直接回答）。教务系工具（查成绩/课表等）仅预注册、默认禁用，待正式接口与授权接入。
+计算器 `calculate` 已于 2026-10-21 移除（算术问题走 chat 由 LLM 直接回答）。
+教务系工具（`academic-tools.service.js`）**未注册进模型可见工具表**，等正式数据源 + 服务端授权接入后显式启用。
+另有持久 Agent 任务底座（`agent-runtime/`，`AGENT_RUNTIME_ENABLED=true` 才启用，默认关）：
+worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘录 / 保存摘录），与聊天工具表分离。
 
-**L3 记忆系统**：`ConversationOrchestrator` 调用 `MemoryService.buildMemoryContext()`，将用户画像、相关长期记忆和短期摘要作为 system history 注入 Chat/RAG/Agent；Agent 内部仍通过 `buildMemorySummary` 处理最近会话指代。长期记忆 embedding 在序列化前完成，并通过用户级写队列避免进程内并发覆盖。
+**L3 记忆系统**：`ConversationOrchestrator` 调用 `MemoryService.buildMemoryContext()`，把用户画像、相关长期记忆和短期摘要作为 system history 注入 **Chat/RAG**；**Agent 路由不自动注入历史记忆**（`buildDecisionMessages` 会丢弃 system 消息，注入到不了模型），改为透传 `[用户信息]` 画像段（`memoryProfile`）+ 模型按需调 `search_memory`；Agent 降级回 RAG 时补回完整记忆注入。长期记忆 embedding 在序列化前完成，用户级写队列（含短期记忆 save/clear）避免并发覆盖。
 
 **L4 agent tracer（可观测性）**：每轮记录 rounds / toolCalls（名称、参数、成败、耗时）/ totalMs / finishReason（direct_answer | round_limit | no_progress | error），结束随 SSE 下发。
 
 ### 评测体系
 
 ```
-离线测试集（32 题，覆盖 6 文档）
-  ├─ eval-retrieval.js → Recall/Precision/MRR/nDCG
+语料清单（corpus-manifest.json，29 篇）为唯一事实来源
+  ├─ eval:corpus-check   → 清单 ↔ 知识库 ↔ 数据集三方对齐（偏差退出码 1）
+  ├─ eval:corpus-reingest → 按清单重建确定性 ID 文档（演练 / --write / --prune）
+  └─ docId = doc_<sha256(title\0category)[0:32]>（utils/doc-id.js，重入库 ID 稳定）
+
+主评测集 full-coverage-qa.json（32 题，覆盖 6 文档）
+  ├─ eval-retrieval.js → Recall/Precision/MRR/nDCG@5/HitRate + badcase 分类
   ├─ eval-ragas.js → LLM-as-judge（独立 Key + step-3.5-flash）
   │   ├─ 失败降级 → 关键词匹配
-  │   └─ 双判抽样 judge-agreement.service.js → 每 10 条抽 1 条复判（JUDGE_DOUBLE_JUDGE_RATIO），
-  │      两次四指标差均 ≤0.1 判"一致"，一致率/平均分歧随评测返回（抽中样本取均值降方差）
+  │   └─ 双判抽样 judge-agreement.service.js（JUDGE_DOUBLE_JUDGE_RATIO，两次四指标差 ≤0.1 判一致）
+  ├─ eval-agent.cjs → fastRoute 路由准确率（离线零成本）+ --with-llm 工具选择/决策延迟
   ├─ 人工抽检 EvalScoring.vue → 1-5 分
-  └─ 线上反馈 RagFeedback.vue → like/dislike 统计
-回归评估：基线比对，指标变化 > 2% 告警
+  └─ 线上反馈 RagFeedback.vue → like/dislike；export-badcases.cjs 幂等沉淀回评测集
+质量门禁：quality-gate.mjs / assert-quality-gate.mjs（基线比对，指标劣化超阈值告警/阻断）
 ```
+
+**当前本地基线（2026-12-19，语料对齐后首次有意义的评测）**：Recall **92.2%** / MRR 0.891 / nDCG@5 0.891 / HitRate 93.8%；
+学校概况类 48.5% → **86.4%**。历史生产最好成绩 97.4% / 0.977 / 0.970 / 100%（第 10 轮），
+差距主要在生成侧（4 个 generation_refusal 属规则判拒）与廉价 LLM 质量，检索层已修复到位。
 
 ## 涉及文件
 
+> 后端服务按域分目录（`backend/src/services/<域>/`，共 93 个模块）；下列路径省略该前缀。
+
 ### 前端核心
-- `src/views/AIChat.vue` — 主聊天页
-- `src/stores/chat.store.js` — 聚合 store
-- `src/stores/conversation.store.js` — 会话数据
-- `src/stores/message.store.js` — 流式状态
-- `src/composables/useStreaming.js` — SSE 流式
-- `src/utils/markdownRendererCore.js` — 模块级 MarkdownIt 单例 + DOMPurify 消毒（MarkdownRenderer.vue 在此之上叠加引用徽标与搜索高亮）
-- `src/api/chat.js` — 流式 API + 连接管理
-- `src/components/chat/ChatBox.vue` — 输入框/语音/文件上传
-- `src/components/chat/MessageList.vue` — 消息列表
-- `src/views/WikiBrowse.vue` / `src/views/WikiEntry.vue` — 校园百科列表与词条阅读页（正文复用 MarkdownRenderer）
-- `src/composables/useWiki.js` — 词条列表模块级缓存（30s TTL + `invalidateWikiEntries()` 显式失效）、服务端搜索防抖、上下架
-- `src/utils/wikiTree.js` — 从实际入库分类反推分类树、词条路径（slug 优先、未上架回退 id）
-- `src/constants/wiki-categories.js` — 两级分类体系唯一定义处（后端对 category 无白名单校验，展示口径以此为准）
-- `src/components/chat/MarkdownRenderer.vue` — Markdown 组件
+- `src/views/AIChat.vue` — 主聊天页（直接用 conversation + message 两个 store）
+- `src/stores/conversation.store.js` — 会话数据（列表/缓存/后端同步；`conversation-message-index.js` 索引、`conversation-persistence.js` 落盘）
+- `src/stores/message.store.js` — 流式状态 + 消息操作（`registerStreamGuard` 反向注册中止能力，消除模块循环）
+- `src/stores/{auth,favorites,theme,toast}.store.js` — 辅助 store
+- `src/composables/useStreaming.js` + `streaming/`（runBuffer / messagePatches / streamHelpers / streamInvocation）— SSE 解析、RAF 合并、重连、活动型超时
+- `src/composables/useMessageActions.js` — 删除/反馈/清空
+- `src/utils/markdownRendererCore.js` — 模块级 MarkdownIt 单例 + DOMPurify 消毒（MarkdownRenderer.vue 叠加引用徽标与搜索高亮）
+- `src/api/chat.js` — 流式 API + 连接管理（4xx 不重试、trace/gate 事件转发）
+- `src/components/chat/ChatBox.vue` / `MessageList.vue` — 输入框/语音/上传；消息列表（v-memo + 首屏 30 条分批展开）
+- `src/components/chat/MessageBubble.vue` / `MessageFragmentRenderer.vue` / `messageFragmentRegistry.js` — 气泡与消息片段（溯源徽标、faithfulness 警示条、决策草稿、fallback）
+- `src/components/chat/AgentToolPanel.vue` / `RetrievalTracePanel.vue` / `ProcessCard.vue` — Agent 轮次/工具轨迹与 RAG trace 展示
+- `src/components/chat/MarkdownRenderer.vue` / `CodeRunner.vue` — Markdown 渲染与同源沙箱代码执行
 - `src/components/chat/VoiceRecorder.vue` — 语音输入
+- `src/views/WikiBrowse.vue` / `WikiEntry.vue` — 校园百科列表与词条阅读页
+- `src/composables/useWiki.js` — 词条列表模块级缓存（30s TTL + 显式失效）、搜索防抖、上下架
+- `src/utils/wikiTree.js` / `src/constants/wiki-categories.js` — 分类树反推与两级分类唯一定义处
+- `src/utils/focusTrap.js` / `src/composables/useDialogFocus.js` — 弹窗焦点陷阱/初始聚焦/归还/Esc
+- `src/views/{KnowledgeBase,EvalScoring,RagFeedback,CampusWorkbench,AgentTasks,OperationsDashboard,SharedConversation,Login}.vue` — 管理/评测/工作台/运营/分享页
 
 ### 后端核心
-- `indexing.service.js` — 段落→子块两层切片 + 中文章节合并 + 场景化子块（FAQ 整条/表格整表或按行/列表按条目，`DOC_ADAPTIVE_CHUNKING`）
-- `vector-store-qdrant.service.js` — Qdrant 独立服务（默认，dense+sparse 双查询 + 加权融合）
-- `vector-store.service.js` — 本地文件持久化 + 精确相似度检索（稠密+稀疏混合，可切换）
-- `embedding.service.js` — BGE-small-zh ONNX + n-gram 稀疏（整数 key）
-- `reranker.service.js` — BGE-reranker-base cross-encoder
-- `rag.service.js` — RAG 门面：公开 API（chat/chatStream/localSearchChat/retrieve*）+ 管道与生成层编排 + 兼容 shim
-- `rag-pipeline.service.js` — RAG 检索管道编排：文档检查 → 多变体检索 → 可靠性判定 → 父段处理（聚合/rerank/截断/MMR/排序/组装）
-- `rag-generation.service.js` — RAG 生成层：非流式/流式 LLM 生成、失败守卫与纯 LLM 降级、grounding/process 卡片/usage/追问收尾
-- `ai.service.js` — LLM 调用 + 请求队列（LLM_CONCURRENCY=3）
-- `ocr.service.js` — 视觉识别（Provider 可独立配置，默认 StepFun `step-1o-turbo-vision`，可切 tokenrhythm `qwen3.8-flash`）：图片/扫描件 → Markdown，mupdf 渲染 + 页级并发，支持按页 OCR（opts.pages/returnMap，文本型 PDF 表格页重建用）
-- `judge.service.js` — LLM-as-judge 独立 Key，4 指标合并 1 次请求
-- `prometheus-metrics.service.js` — Prometheus 文本格式渲染（零依赖）：运营计数器 + 有界原始延迟样本现场分桶直方图 + 进程/事件循环自观测，`/api/metrics/prometheus` env 门控 + token 校验，抓取方放外部
-- `otel-tracing.service.js` — OTLP trace 导出（env 门控，`OTEL_EXPORTER_OTLP_ENDPOINT` 设置即启用）：手动埋点三处——middleware HTTP 根 span（http.* 语义属性）、`RagTracer.recordStage` 单点接线全部 RAG 阶段子 span（显式时间戳）、ai.service 非流式/流式 LLM span（gen_ai.* 属性）；关闭时 `@opentelemetry/api` 走 Noop，零依赖加载
-- `intent-router.service.js` — 意图路由（V2.0）：fastRoute 零成本关键词 + LLM 分类兜底（默认关）+ 未命中时 chat 兜底
-- `wiki.service.js` — 校园百科治理层：以知识库 `document:<docId>` 为唯一正文源，服务端解析 front-matter、正文修订/stale、模拟语料判定（禁止上架）、上下架元数据与 slug 别名存 `wiki:entries`/`wiki:slugs` 两个 hash；RAG 命中时可与 Qdrant 候选混合
-- `agent.service.js` — Agent 工具调度（V2.0）：L2 有界多轮（maxToolRounds=2 + 无进展检测）+ L3 会话记忆摘要 + 工件落盘/按需读取 + L4 agent tracer
-- `agent-tools.js` — Agent 工具注册表：search_knowledge_base + read_tool_artifact（教务工具预注册、默认禁用）
-- `conversation-orchestrator.service.js` — Chat/RAG/Agent 统一编排、持久记忆注入、失败降级与结果保存
-- `jev-decision.service.js` — JEV 结构化决策客户端（NeoHorse-Jev-4B）：路由决策（choice 单题）+ 通用 `decide()`（noul/choice）+ 403 灰度熔断 + Token 口径归一化
-- `routes/decision.routes.js` — `/api/decision`（结构化决策直连）与 `/api/decision/status`（可用性快照）路由与错误码映射
-- `scripts/jev-probe.cjs` — JEV 联调/巡检脚本：模型目录、最小示例、退出码区分「可用 / 未放量 / 其它错误」
-- `tool-registry.service.js` — JSON Schema 参数校验、取消传播、超时闸门与工具元数据
-- `tool-registry.service.js` — 工具注册器（TOOL_SOURCES.BUILTIN，可扩展）
-- `config/index.js` — 集中配置
+- `knowledge/indexing.service.js` — 段落→子块两层切片 + 中文章节合并 + 场景化子块（`DOC_ADAPTIVE_CHUNKING`）
+- `knowledge/vector-store-qdrant.service.js` — Qdrant 唯一后端（dense+sparse 双查询 + 通道内归一化加权融合、payload 索引、parentText 去重回填、并发连接世代号隔离）
+- `knowledge/embedding.service.js` + `embedding-sparse.service.js` — BGE-small-zh ONNX 稠密 + BM25 稀疏（idf/长度归一化、整数 key）
+- `knowledge/reranker.service.js` — BGE-reranker-base cross-encoder（分数全量 md5 缓存、fallback 标题降权）
+- `utils/onnx-model-variant.js` — 按缓存实际存在的权重文件解析 dtype，杜绝静默降级
+- `knowledge/document.service.js` — 入库单一入口（清洗 → 去重 → 索引 → 摘要索引表）；`doc-sanitizer` / `header-footer-cleaner` / `text-normalizer` 三道清洗
+- `knowledge/file-upload.service.js` / `file-parser.service.js` / `file-parse.worker.js` — 上传白名单 + 拒绝原因、解析进 Worker（超时终止 + 主线程回退）
+- `rag/rag.service.js` — RAG 门面（chat drain / chatStream 事件编排 / localSearchChat / retrieve*）
+- `rag/rag-pipeline.service.js` — 管道编排：文档检查 → 多变体检索 → 可靠性判定 → 父段处理（聚合/rerank/截断/MMR/排序/组装）
+- `rag/rag-retrieval.service.js` / `rag-query-rewrite.service.js` / `query-decompose.service.js` — 多变体召回、指代改写、跨文档实体分解
+- `rag/rag-ranking.service.js` — 问题分类、knee 自适应截断、同文档 MMR 去重
+- `rag/rag-generation.service.js` / `rag-prompt.service.js` — 生成层（中途失败守卫、纯 LLM 降级）与提示词（不可信数据边界 + 定界符中和）
+- `rag/grounding.service.js` / `faithfulness-gate.service.js` — 句级溯源标注与可选硬门禁
+- `llm/ai.service.js` + `llm-request-queue.service.js` / `llm-context-boundary.service.js` / `llm-stream-parser.service.js` — LLM 调用、并发队列（LLM_CONCURRENCY=3）、上下文预算、流式解析
+- `llm/cost-budget.service.js` / `prompt-layers.service.js` — 请求级成本硬门禁（AsyncLocalStorage）、提示词缓存分层
+- `utils/httpClient.js` — 按 protocol 选 http/https 与独立连接池（明文仅显式 `http:` 才走）
+- `media/ocr.service.js` — 视觉识别（Provider 独立配置，本地 tokenrhythm `qwen3.8-flash`）：图片/扫描件 → Markdown，mupdf 渲染 + 页级并发 + 按页表格重建
+- `agent/judge.service.js` / `judge-agreement.service.js` — LLM-as-judge 独立 Key（4 指标合并 1 次请求）与双判一致性抽样
+- `conversation/conversation-orchestrator.service.js` — Chat/RAG/Agent 统一编排、JEV 决策接入、记忆注入、失败降级、Finalize 收敛
+- `conversation/context-compaction.service.js` — 大工具结果落盘与按需读取
+- `agent/intent-router.service.js` — fastRoute 零成本规则（问候/记忆召回/多步/知识词）+ LLM 分类兜底（默认关）
+- `agent/agent.service.js` + `agent-support.service.js` — L2 有界多轮（maxToolRounds=2 + 无进展检测）、提示词/trace 持久化/遥测
+- `agent/agent-tools.service.js` + `tool-registry.service.js` — 三个内置工具 + Schema 校验/取消传播/超时闸门/结构化成败
+- `agent/jev-decision.service.js` + `jev-protocol.service.js` — JEV 客户端（choice 路由 / noul 通用决策）与协议编解码、403 熔断
+- `agent/agentic-rag.service.js` — 可选检索改写重检索阶段（默认关，失败回落纯 RAG）
+- `agent-runtime/` — 持久 Agent 任务底座（run-coordinator / run-worker / tool-policy / tool-catalog，默认关）
+- `memory/memory.service.js` + `long-term-memory.js` / `short-term-memory.js` / `user-profile.js` — 画像/长期/短期记忆与用户级写锁
+- `wiki/wiki.service.js` — 百科治理层（唯一正文源、front-matter、stale、模拟语料禁止上架、slug 别名）
+- `campus/` — 办事工作台、证据工作台、来源变化雷达
+- `observability/observability.service.js` — 结构化 `logEvent`（backend/src console.* 已清零）
+- `observability/{metrics,operational-metrics,prometheus-metrics,run-event-log}.service.js` — 运营指标、Prometheus 文本渲染（env 门控 + token）、RunEvent 回放
+- `observability/otel-tracing.service.js` — OTLP trace（env 门控；HTTP 根 span / RAG 阶段 / LLM gen_ai.* / agent.tool 与 agent.turn）
+- `observability/config-snapshot.service.js` / `dependency-health.service.js` — 无密钥有效配置快照 + 启动诊断、依赖就绪探针
+- `utils/{chat-request,stream-registry,response,doc-id,query-cache}.js` — 入参清洗（防伪造 system）、SSE 停机排空、统一响应、确定性 docId、多级缓存
+- `routes/` + `controllers/` + `middleware/` — 路由/控制器分层；鉴权（JWT jti 撤销）、CSRF、限流（可走 Redis）、配额、成本门禁中间件
+- `config/index.js` — 集中配置（`numberEnv` 统一数值解析，非法值回退、合法 0 保留、区间 clamp）
 
-### 评测
-- `scripts/rag-eval/eval-retrieval.js` — 检索指标评测
-- `scripts/rag-eval/eval-ragas.js` — RAGAS 评测
-- `scripts/rag-eval/dataset/` — 5 套测试集
-- `scripts/rag-eval/results/` — 评测结果
+### 评测与运维脚本
+- `scripts/rag-eval/eval-retrieval.js` / `eval-ragas.js` / `eval-agent.cjs` — 检索指标 / RAGAS / Agent 路由评测
+- `scripts/rag-eval/{reingest-corpus.mjs,verify-corpus.mjs,migrate-dataset-docids.cjs,corpus-manifest.json}` — 语料对齐三件套
+- `scripts/rag-eval/{quality-gate.mjs,assert-quality-gate.mjs,export-badcases.cjs}` — 质量门禁与 badcase 回流
+- `scripts/rag-eval/dataset/` — 9 套数据集（主用 full-coverage-qa.json 32 题）
+- `scripts/smoke-check.mjs` / `a11y-audit.mjs` / `e2e/csp-verify.cjs` — 部署冒烟、可访问性静态审计、CSP 真实浏览器验证
+- `backend/scripts/jev-probe.cjs` — JEV 巡检（退出码 0 可用 / 2 未放量 / 3 无 Key）
 
 ## 调优历程
 
@@ -306,7 +385,9 @@ chat.store（聚合层）→ 页面统一接口
 - SSE 首包响应实测（生产环境 `measure-rag-stream.cjs`，4 轮）：
   - HTTP 建连 ~67-88ms；retrieval 事件（SSE 首包）典型 **115-131ms**（一轮异常 432ms）；首个 content（首 token，含 LLM 思考）5.9-7.6s
   - ⚠️ 口径：简历写"SSE 首包 ~130ms（<150ms）"；前端 `chat.js` 的 TTFT 埋点测的是首个 content（≈6s），两者不可混用
-- 测试：`src/__tests__/markdownCacheHitRate.test.js`（3 场景命中率）、`src/__tests__/voiceRecorderStats.test.js`（成功率 + localStorage 持久化，假 recognition 模拟）
+- 测试：`src/__tests__/voiceRecorderStats.test.js`（成功率 + localStorage 持久化，假 recognition 模拟）仍在；
+  `markdownCacheHitRate.test.js` 与 `useMarkdownRenderer.js` 的命中率埋点已随 a03a017「移除引用扫描发现的死代码」删除，
+  下方命中率数字属**历史实测记录**，当前代码不再产出该统计（引用需注明口径与时间）
 
 **13. 扫描件 OCR + 图片表格识别（2026-08-12）**
 - 问题：① pdf-parse 对扫描件 PDF 提不出文本（无文本层），上传直接报"文件内容为空"；② 聊天图片上传只存 URL 不解析，图片（含表格截图）进不了 RAG 链路
@@ -602,6 +683,19 @@ chat.store（聚合层）→ 页面统一接口
 - 顺带：本地 `backend/.env` 的 Magpie 模型 `group/cheap-first` 已从网关下线（404），改 `group/flash-easy`（免费来源组），`rag-pipeline.e2e` 6/6 恢复通过
 - 测试：`config.test.js` 新增 JEV 默认值回归（默认 enabled=true/mode=enforce、显式 false → enabled=false/mode=off、显式 shadow 保留）；后端 **99 文件 / 903 用例**全绿，`lint:check` 通过
 
+**45. 文档与真实状态对齐：概述 / 架构图 / 检索链路 / 文件地图（2026-12-20）**
+
+- 背景：顶部「项目概述 + 整体架构图 + 当前检索链路」长期停在第 22 轮之前的口径（写着"文件向量库可切换"、LLM 只有 StepFun、断崖命中即截断、`chat.store` 聚合层、`15+ 服务`），与实际实现已脱节；文件地图还列着早已删除的 `vector-store.service.js`、不存在的 `agent-tools.js` 路径与重复条目
+- 概述重写为分条事实：Qdrant 唯一后端 + 版本锁定 1.12.5 + WSL 原生 FS；本地 ONNX（含 dtype 变体解析）；MySQL 默认 / SQLite 键值；LLM Provider 可切换且**本地实际走 Magpie `group/flash-easy`**、生产环境已归零；JEV 默认开启；OCR/judge/TTS 各自独立 Provider；语料模拟数据口径与清单 29 篇
+- 架构图重画：删掉不存在的本地向量文件节点，补 Orchestrator / Agent / RAG 分层与 JEV / Magpie / OCR / TTS 外部依赖，边改为具体节点（不再用 subgraph 名做端点）
+- 检索链路更新到当前实现：查询变体扩展（改写 + 分解，HyDE/Step-Back 默认关）→ BM25 稀疏 → 通道内归一化融合 → rerank（≤20 候选、分数断层收窄）→ **knee 截断** → 同文档 MMR → 组装 → 生成 → grounding/faithfulness → SSE 事件全集；旧口径作为「历史口径」保留备查
+- 状态管理架构改为双 store 真身 + `registerStreamGuard` 依赖反转（`chat.store` 门面已删除）；Agent 架构补 JEV 三档决策、记忆召回 fastRoute 规则、Agent 不自动注入历史记忆（改 `search_memory` 按需拉取）、Finalize 收敛
+- 工具表补 `search_memory`，纠正"教务工具预注册"表述（实际未注册进模型可见工具表），补持久 Agent 任务底座（默认关）
+- 文件地图按域重写（`services/<域>/` 前缀统一说明，93 个模块），补齐 streaming 子模块、消息片段渲染、focusTrap/useDialogFocus、cost-budget/prompt-layers、config-snapshot、agent-runtime 等；评测脚本补语料对齐三件套与质量门禁；数据集从"5 套"更正为 9 套
+- 环境配置区分「代码默认值」与「本地实际取值」，补 PORT=3600 / DATABASE_BACKEND=sqlite / VITE_API_PROXY_TARGET / JEV / Embedding 段，`RAG_RRF_K` 更正为代码默认 60（本地 .env 用 10）
+- 评测结果新增「当前基线」章节（92.2% / 0.891 / 0.891 / 93.8% + 分类 recall + badcase 分布），旧数据降级为「历史基线（保留备查）」，并纠正旧结论"候选池不够宽"的真实根因指向
+- 事实核对：模拟语料标注实为 **15 份**（README 写 14 份，未改 README，仅本文件按实测口径）；清单 29 篇、知识库 29 篇均已核对
+
 ### ❌ 尝试但退回
 
 **BM25 Function（2025-07-14）**
@@ -650,13 +744,31 @@ chat.store（聚合层）→ 页面统一接口
 
 ## 评测结果
 
-### 旧数据集（campus-qa.json，32 题，仅覆盖 1 个文档）⚠️ 已废弃
+### 当前基线（2026-12-19，本地语料对齐后）
+
+full-coverage-qa.json 32 题，加权融合 + knee 截断 + 同文档 MMR，Magpie `group/flash-easy` 生成：
+
+```
+Recall      92.2%
+Precision   80.5%
+MRR         0.891
+nDCG@5      0.891
+HitRate     93.8%
+```
+
+按类别 recall：学校概况 **86.4%** / 专业课程 90.9% / 面试刷题 100% / AI学习 100%。
+badcase 分类：pass 25、noisy_context 1、recall_miss 2（C08、XD02）、generation_refusal 4（DM04、CT04、CT05、XD04，多为 LLM 答了但规则判拒）。
+
+对照历史生产最好成绩（第 10 轮，StepFun step-3.7-flash）：97.4% / 0.977 / 0.970 / 100%。
+差距主要在生成侧模型质量与规则判拒，检索层缺陷已在第 22 / 43 轮修复完毕。
+
+### 历史基线（保留备查）
+
+#### 旧数据集（campus-qa.json，32 题，仅覆盖 1 个文档）⚠️ 已废弃
 旧数据 Recall 100% 是系统性偏差——32 题全部标同一个 relevant_doc_id，等于没测。
 
-### 新数据集（full-coverage-qa.json，32 题，覆盖 6 个文档）
-2025-07-15 创建，文档分布：校园手册 ×11、软件工程 ×5、离散数学 ×6、CodeTop ×7、Agent笔记 ×5、跨文档推理 ×4。
-
-#### 检索指标（doc 级别，依赖 relevant_doc_ids 标注）
+#### 新数据集首版（2025-07-15，full-coverage-qa.json 32 题，覆盖 6 个文档）
+文档分布：校园手册 ×11、软件工程 ×5、离散数学 ×6、CodeTop ×7、Agent笔记 ×5、跨文档推理 ×4。
 
 ```
 文档命中率    100.0%  (32/32)
@@ -676,33 +788,61 @@ nDCG@5          0.972
 | rerankTopK=10 | 16/32 (50.0%) | 16/32 |
 
 按分类（rerankTopK=5）：
-- 学校概况: 4/11 pass (36%) — 最弱，具体事实（食堂数、社团数）不在 top 5 段
+- 学校概况: 4/11 pass (36%) — 当时最弱，具体事实（食堂数、社团数）不在 top 5 段
 - 专业课程: 7/11 pass (64%) — 离散数学全过，软件工程选择题半数拒
 - 面试刷题: 3/5 pass (60%) — 算法题能答，元信息题拒
 - AI学习: 3/5 pass (60%)
 
-主要拒答原因：**RAG_VECTOR_TOP_K=50 句子候选池不够宽**，答案所在句子命中概率不足。增大 topK 后 reranker 从更大池子精筛有望提升。
+当时的主要拒答原因判断为「候选池不够宽」；后续实测根因是融合量纲错配、模型静默降级与断崖口径过敏感（第 22 / 43 轮），
+学校概况类已从 36% pass / 48.5% recall 提升到 86.4% recall。
 
 ## 环境配置
 
+> 下列为**代码默认值**口径；本地开发实际取值见 `backend/.env`（gitignored）。
+> 完整模板：`backend/.env.example`（开发）与 `deploy/.env.production.example`（生产）。
+> 管理员可用 `GET /api/config/effective` 查看无密钥有效配置快照 + 启动诊断。
+
 ```env
-# LLM 生产
+# LLM（OpenAI 兼容 Provider 可切换）
+# 代码默认 StepFun；本地开发实际走本机 Magpie 网关：
+#   AI_BASE_URL=http://127.0.0.1:3425/v1  AI_MODEL=group/flash-easy
 AI_API_KEY=...
-AI_BASE_URL=https://api.stepfun.com/step_plan/v1
+AI_BASE_URL=https://api.stepfun.com/v1
 AI_MODEL=step-3.7-flash
 LLM_CONCURRENCY=3
 
+# 运行时（本地开发）
+PORT=3600                        # Windows 保留端口段 2928-3027 含 3000，会 EACCES
+DATABASE_BACKEND=sqlite          # 无 MySQL 时；关系数据默认 mysql
+VITE_API_PROXY_TARGET=http://localhost:3600   # vite 代理目标（前端 env）
+
 # LLM 评测（独立 Key，不抢生产配额）
 JUDGE_API_KEY=...
+JUDGE_BASE_URL=https://api.stepfun.com/step_plan/v1
 JUDGE_MODEL=step-3.5-flash
+
+# 结构化决策（JEV，默认开启；未配 Key 自动空转回退基线路由）
+JEV_DECISION_ENABLED=true        # 只有显式 false 才关闭
+JEV_DECISION_MODE=enforce        # 未指定时默认；本地 .env 用 shadow 只比对不阻塞
+JEV_API_KEY=...
+JEV_DECISION_ENDPOINT=https://tokenrhythm.studio/v1/decision
+JEV_DECISION_MODEL=NeoHorse-Jev-4B
+JEV_DECISION_MIN_CONFIDENCE=0.55
+JEV_DECISION_UNAVAILABLE_COOLDOWN_MS=300000   # 403 灰度未放量后的冷却
+
+# Embedding（默认本地 ONNX；remote 走 OpenAI 兼容 /embeddings，需与 collection 维度一致）
+EMBEDDING_PROVIDER=local
+EMBEDDING_MODEL=Xenova/bge-small-zh-v1.5
+EMBEDDING_DIMENSIONS=512
+EMBEDDING_SPARSE_IDF=true        # BM25 idf + 长度归一化；改动需全量重索引
 
 # 向量库（Qdrant 独立服务，唯一后端；文件持久化版已移除）
 QDRANT_URL=http://localhost:6333
 # 混合检索融合权重（通道内归一化默认开启，RAG_FUSION_NORM=false 回退）
 RAG_VECTOR_WEIGHT=0.6
 RAG_SPARSE_WEIGHT=0.4
-# 多查询变体合并的 RRF 常数
-RAG_RRF_K=10
+# 多查询变体合并的 RRF 常数（代码默认 60；本地 .env 用 10）
+RAG_RRF_K=60
 
 # RAG 参数
 RAG_VECTOR_TOP_K=50
@@ -767,7 +907,8 @@ OCR_API_KEY=...
 STEPFUN_API_KEY=...
 STEPFUN_AUDIO_BASE_URL=https://api.stepfun.com/step_plan/v1
 
-# OCR / 视觉识别（扫描件 PDF 与图片表格，走 step-1o-turbo-vision，复用 AI_API_KEY）
+# OCR / 视觉识别（扫描件 PDF 与图片表格）：代码默认 StepFun step-1o-turbo-vision，
+# 本地 .env 实际用 tokenrhythm qwen3.8-flash（OCR_BASE_URL/OCR_API_KEY 独立绑定）
 OCR_ENABLED=true
 OCR_MODEL=step-1o-turbo-vision
 OCR_DETAIL=low          # low≈169 token/图；表格细节切 high（按图大小计费）
@@ -782,8 +923,8 @@ OCR_TABLE_ENABLED=true  # 文本型 PDF 表格页检测 + 按页 OCR 重建 Mark
 ```bash
 cd scripts/rag-eval
 
-# 检索评测（需设置 RAG_EVAL_COOKIE）
-RAG_EVAL_COOKIE="auth_token=..." node eval-retrieval.js
+# 检索评测（需设置 RAG_EVAL_COOKIE；后端非 3000 端口时同时设 BACKEND_URL）
+BACKEND_URL=http://127.0.0.1:3600 RAG_EVAL_COOKIE="auth_token=..." node eval-retrieval.js
 
 # 新数据集检索/规则评测
 # ⚠️ 用 DATASET_PATH 环境变量指定数据集；runRetrievalEval 的 datasetPath 参数不生效（脚本只读 DATASET_PATH）
@@ -792,9 +933,19 @@ DATASET_PATH=dataset/full-coverage-qa.json RAG_EVAL_COOKIE="auth_token=..." node
 # 语料重入库（按清单重建确定性 ID 文档；先演练核对计划，--write 执行）
 npm run eval:corpus-reingest
 npm run eval:corpus-reingest -- --write
+npm run eval:corpus-check          # 清单 ↔ 知识库 ↔ 数据集三方对齐校验
+
+# Agent 路由评测（Phase 1 零成本离线；Phase 2 走真实链路）
+node eval-agent.cjs
+node eval-agent.cjs --with-llm
 ```
+
+> Cookie 可省：脚本会用 `backend/.env` 的 `JWT_SECRET` 铸 admin JWT（`reingest-corpus.mjs` 的 `mintAdminCookie`）。
+> 本地 curl 后端要加 `--noproxy '*'`（Clash 代理会拦截 localhost 请求，表现为 502/端口未监听的假象）。
 
 评测数据：
 - `dataset/full-coverage-qa.json` — 32 题，覆盖 6 文档（当前主要评测集）
 - `dataset/campus-qa.json` — 32 题，仅 1 文档（已废弃）
 - `dataset/hardcases-qa.json` — 16 题高难度（跨文档推理，设定了 relevant_doc_ids）
+- `dataset/agent-routing-qa.json` — 24 条路由标注（fastRoute 准确率）
+- 其余：`ragdata-100-qa.json` / `high-difficulty-badcase-qa.json` / `discrete-structure-qa.json` / `full-coverage-deploy-qa.json` / `qa.json`
