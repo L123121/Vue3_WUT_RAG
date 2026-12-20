@@ -32,12 +32,13 @@ const DEFAULT_ON_FLAGS = [
   'OCR_ENABLED', 'OCR_TABLE_ENABLED', 'COST_GATE_ENABLED',
   'JOB_RUNNER_ENABLED', 'JOB_SCHEDULER_ENABLED', 'FILE_PARSE_WORKER',
   'QDRANT_PAYLOAD_INDEX', 'QDRANT_PARENT_TEXT_DEDUP', 'RAG_FUSION_NORM',
+  'JEV_DECISION_ENABLED',
 ];
 
 // 默认关闭、只有显式 `true` 才开启的开关（与 config/index.js 的 `=== 'true'` 口径一致）
 const DEFAULT_OFF_FLAGS = [
   'AGENTIC_RAG_ENABLED', 'INTENT_CLASSIFY_ENABLED', 'RAG_SEMANTIC_CACHE_ENABLED',
-  'RAG_HYDE_ENABLED', 'RAG_STEP_BACK_ENABLED', 'JEV_DECISION_ENABLED',
+  'RAG_HYDE_ENABLED', 'RAG_STEP_BACK_ENABLED',
   'METRICS_PROMETHEUS_ENABLED', 'RUN_EVENT_LOG_ENABLED', 'RUN_EVENT_LOG_INCLUDE_CONTENT',
   'CAMPUS_RADAR_ENABLED', 'AGENT_RUNTIME_ENABLED', 'DATABASE_SSL',
 ];
@@ -135,7 +136,7 @@ function detectConfigWarnings(cfg = require('../../config'), env = process.env) 
     push('jev_invalid_mode', `JEV_DECISION_MODE=${jevMode} 无效（可选 off/shadow/canary/enforce）`, { env: 'JEV_DECISION_MODE' });
   }
   if (cfg.jev?.enabled && !truthy(cfg.jev?.apiKey)) {
-    push('jev_enabled_without_key', 'JEV_DECISION_ENABLED=true 但未配置 JEV_API_KEY / TOKENRHYTHM_API_KEY，将静默回退基线路由', { env: 'JEV_API_KEY' });
+    push('jev_enabled_without_key', 'JEV 决策已启用（默认开启，只有 JEV_DECISION_ENABLED=false 才关闭）但未配置 JEV_API_KEY / TOKENRHYTHM_API_KEY，将静默回退基线路由', { env: 'JEV_API_KEY' });
   }
 
   if (cfg.embedding?.provider === 'remote' && (!truthy(cfg.embedding?.baseUrl) || !truthy(cfg.embedding?.apiKey))) {

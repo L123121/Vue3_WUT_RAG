@@ -56,6 +56,31 @@ describe('config 数值环境变量治理', () => {
     expect(config.rag.searchTopK).toBe(12);
   });
 
+  it('JEV 默认开启（只有显式 false 才关闭），未指定 mode 时默认 enforce', () => {
+    const previous = {
+      JEV_DECISION_ENABLED: process.env.JEV_DECISION_ENABLED,
+      JEV_DECISION_MODE: process.env.JEV_DECISION_MODE,
+    };
+    try {
+      const byDefault = loadConfig({ JEV_DECISION_ENABLED: undefined, JEV_DECISION_MODE: undefined });
+      expect(byDefault.jev.enabled).toBe(true);
+      expect(byDefault.jev.mode).toBe('enforce');
+
+      const disabled = loadConfig({ JEV_DECISION_ENABLED: 'false', JEV_DECISION_MODE: undefined });
+      expect(disabled.jev.enabled).toBe(false);
+      expect(disabled.jev.mode).toBe('off');
+
+      const shadow = loadConfig({ JEV_DECISION_ENABLED: undefined, JEV_DECISION_MODE: 'shadow' });
+      expect(shadow.jev.enabled).toBe(true);
+      expect(shadow.jev.mode).toBe('shadow');
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it('未设置 DATABASE_BACKEND 时默认 mysql，显式 sqlite 可回退', () => {
     const previousBackend = process.env.DATABASE_BACKEND;
     const previousUrl = process.env.DATABASE_URL;

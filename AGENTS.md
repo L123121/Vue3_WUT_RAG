@@ -593,6 +593,15 @@ chat.store（聚合层）→ 页面统一接口
 - 测试：新增 `onnx-model-variant.test.js`(6)、`rag.adaptive-truncate` +2（含"图书馆事故"回归：first 保留 2 段、knee 保留 ≥5 段且含事实段）、`file-upload.security` +2（pdf octet-stream 放行 / buildUploadRejectionReason）、`document.service` +1（删除不存在文档抛 404 语义）；后端 **99 文件 / 901 用例**全绿，`lint:check` 通过
 - 冒烟：直连后端 `npm run smoke` 4/6（`/` 与 `/sandbox-runner.html` 是 nginx 提供的静态产物，后端不托管静态资源；经 nginx 或 `--require-csp` 时补测）
 
+**44. JEV 恢复默认开启 + 配置诊断对齐（2026-12-20）**
+
+- 需求：用户明确「JEV 默认开启」。0ce68fd 曾把 `JEV_DECISION_ENABLED` 默认值从 `!== 'false'`（开）改成 `=== 'true'`（关）、未指定 mode 默认从 `enforce` 改成 `shadow`，与 README / docs/jev-decision.md 写的默认 `true` / `enforce` 不一致
+- 修复：`config/index.js` 恢复 `jevEnabled = process.env.JEV_DECISION_ENABLED !== 'false'`、`jevMode = JEV_DECISION_MODE || (jevEnabled ? 'enforce' : 'off')`；未配置 `JEV_API_KEY` 时 `JevDecisionService.enabled` 为 false 自动空转（不发上游请求、不串首包延迟，`routeIntent` 走 `mode !== 'off' && decisionModel.enabled === false` 分支直落基线路由），只有显式 `false` 才完全关闭
+- 诊断对齐：`config-snapshot.service.js` 把 `JEV_DECISION_ENABLED` 从 `DEFAULT_OFF_FLAGS` 移到 `DEFAULT_ON_FLAGS`（布尔写法告警口径随默认值走：写 `0/off/no` 现在提示"不会关闭"）；`jev_enabled_without_key` 文案改为"JEV 决策已启用（默认开启，只有 JEV_DECISION_ENABLED=false 才关闭）但未配置 Key"
+- 文档/模板对齐：`deploy/.env.production.example` 更新为 NeoHorse-Jev-4B + tokenrhythm 端点（原残留旧 `jev-latest`/`api.typesafe.ai`/`ENABLED=false`）；`backend/.env.example` 注明"代码默认开启、只有显式 false 关闭；未指定 mode 默认 enforce；首次接入仍建议显式 shadow"；`docs/jev-decision.md` 已知限制同步
+- 顺带：本地 `backend/.env` 的 Magpie 模型 `group/cheap-first` 已从网关下线（404），改 `group/flash-easy`（免费来源组），`rag-pipeline.e2e` 6/6 恢复通过
+- 测试：`config.test.js` 新增 JEV 默认值回归（默认 enabled=true/mode=enforce、显式 false → enabled=false/mode=off、显式 shadow 保留）；后端 **99 文件 / 903 用例**全绿，`lint:check` 通过
+
 ### ❌ 尝试但退回
 
 **BM25 Function（2025-07-14）**

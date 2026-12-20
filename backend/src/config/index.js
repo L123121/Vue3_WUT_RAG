@@ -3,10 +3,11 @@ require('dotenv').config();
 const path = require('path');
 const { logEvent } = require('../services/observability/observability.service');
 const aiBaseUrl = process.env.AI_BASE_URL || 'https://api.stepfun.com/v1';
-// JEV 默认关闭（与 deploy 配置文档一致）：未显式开启时不调用上游、不串联首包延迟；
-// 开启但未指定 mode 时默认 shadow（只记录一致性，不改变路由）
-const jevEnabled = process.env.JEV_DECISION_ENABLED === 'true';
-const jevMode = process.env.JEV_DECISION_MODE || (jevEnabled ? 'shadow' : 'off');
+// JEV 默认开启：只有显式 JEV_DECISION_ENABLED=false 才关闭；未配置 JEV_API_KEY 时
+// 服务 enabled=false 自动空转、静默回退基线路由（不会发上游请求，也不串联首包延迟）。
+// 未指定 mode 时默认 enforce（与 README / docs/jev-decision.md 口径一致）
+const jevEnabled = process.env.JEV_DECISION_ENABLED !== 'false';
+const jevMode = process.env.JEV_DECISION_MODE || (jevEnabled ? 'enforce' : 'off');
 const jevRolloutEnv = Number.parseFloat(process.env.JEV_DECISION_ROLLOUT_PERCENT);
 const jevMaxRetriesEnv = Number.parseInt(process.env.JEV_DECISION_MAX_RETRIES, 10);
 const jevMaxStateCharsEnv = Number.parseInt(process.env.JEV_DECISION_MAX_STATE_CHARS, 10);

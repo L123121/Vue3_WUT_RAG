@@ -215,7 +215,7 @@ curl -X POST http://localhost:3000/api/decision \
 
 ## 9. 已知限制
 
-- **延迟**：单次决策实测 230~730ms（网络+模型），`enforce` 模式会串在首包之前。本项目默认 `shadow` 不阻塞响应；若切 `enforce`，注意与 `fastRoute` 的分工（问候/明确多步任务已被零成本规则拦截）。
+- **延迟**：单次决策实测 230~730ms（网络+模型），`enforce` 模式会串在首包之前。代码默认开启且未指定 mode 时为 `enforce`；`fastRoute` 已用零成本规则拦截问候/明确多步任务，只有规则未命中的消息才会走 JEV。首次接入建议显式设 `JEV_DECISION_MODE=shadow` 观察一致率，再切 `enforce` / `canary`。
 - **置信度分布偏软**：`choice` 的 top1 概率在 0.53~0.99 之间，"对比/综合"类问题常落在 0.53~0.55，会被 `minConfidence` 拒绝并回落基线——这是保守设计，不是故障。
 - **模型目录不展示**：`GET /v1/models` 只列聊天模型（25 个），`NeoHorse-Jev-4B` 不在其中；这不代表不可用，以 `/v1/decision` 的实际返回为准。
 - **答案字段非文档化**：`noul` 字段名与顶层用量位置均与文档示例不同，故解析层做了宽容匹配；上游若再改字段名，只需更新 `PROBABILITY_KEYS` / `extractUsage`。
