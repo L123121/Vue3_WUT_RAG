@@ -33,6 +33,7 @@
     "test:watch": "vitest --pool=threads --maxWorkers=1",
     "smoke": "node scripts/smoke-check.mjs",
     "a11y:audit": "node scripts/a11y-audit.mjs --strict",
+    "size:audit": "node scripts/file-size-audit.mjs --strict",
     "csp:verify": "node scripts/e2e/csp-verify.cjs",
     "postinstall": "cd backend && npm install",
     "eval:ragas": "cd scripts/rag-eval && npm run eval:ragas",

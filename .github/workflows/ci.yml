@@ -93,6 +93,11 @@ jobs:
       - name: Accessibility static audit
         run: npm run a11y:audit
 
+      # 源文件规模护栏：挡住新增超限文件与已登记欠债文件继续膨胀，
+      # 逼着在提交前做一次拆分决策（已知大文件在脚本 BASELINE 里登记封顶）
+      - name: File size guard
+        run: npm run size:audit
+
       - name: Typecheck
         run: npm run typecheck
 
