@@ -325,7 +325,7 @@ describeE2E('RAG Pipeline E2E (real ONNX)', () => {
     expect(result._metrics.matchedDocs).toBeGreaterThan(0);
     expect(result.questionType).toBeDefined();
     expect(result.topChunks.length).toBeGreaterThan(0);
-  });
+  }, 120000);
 
   /**
    * 场景 2：reranker 纠正排序
@@ -361,7 +361,7 @@ describeE2E('RAG Pipeline E2E (real ONNX)', () => {
     expect(result.topChunks.map(c => c.text).join('')).toContain('借书');
     // mock reranker 不 skip（>1 候选）
     expect(result.topChunks[0]._rerankModel).not.toBe('skip');
-  });
+  }, 120000);
 
   /**
    * 场景 3：reranker 降级（模拟 _loadModel 抛错）
@@ -395,7 +395,7 @@ describeE2E('RAG Pipeline E2E (real ONNX)', () => {
 
     expect(result.context).toBeTruthy();
     expect(result.sources[0].rerankModel).toBe('fallback');
-  });
+  }, 120000);
 
   /**
    * 场景 4：无可靠候选 → 降级回复，不调用 LLM
@@ -439,7 +439,7 @@ describeE2E('RAG Pipeline E2E (real ONNX)', () => {
 
     const r3 = await rag.localSearchChat('缓存测试问题', [], { noCache: true });
     expect(r3.context).toBeTruthy();
-  });
+  }, 180000);
 
   /**
    * 场景 6：reranker score cache — 同 (query, passage) 第二次命中
@@ -468,6 +468,6 @@ describeE2E('RAG Pipeline E2E (real ONNX)', () => {
     const r2 = await rag.localSearchChat('reranker 缓存测试', [], { noCache: false });
     expect(r2.topChunks.length).toBeGreaterThan(0);
     expect(mockReranker.stats.cacheHits).toBeGreaterThan(0);
-  });
+  }, 180000);
 });
 

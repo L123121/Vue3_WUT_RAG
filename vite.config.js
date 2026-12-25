@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { perfOptimizePlugin } from './vite-plugin-perf.js';
 
@@ -6,11 +6,15 @@ import { perfOptimizePlugin } from './vite-plugin-perf.js';
 // 设置方式: VITE_CDN_URL=https://cdn.your-domain.com npm run build
 const cdnUrl = process.env.VITE_CDN_URL || '';
 
-// 后端地址：默认 3000；本机端口被系统占用/保留时可用 VITE_API_PROXY_TARGET 覆盖
-// （Windows 上 WSL/Hyper-V 会保留部分端口段，如 2928-3027，3000 正在其中）
-const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || 'http://localhost:3000';
+export default defineConfig(({ mode }) => {
+  // .env 不会自动进 process.env，配置文件里要显式 loadEnv
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
 
-export default defineConfig({
+  // 后端地址：默认 3000；本机端口被系统占用/保留时可用 VITE_API_PROXY_TARGET 覆盖
+  // （Windows 上 WSL/Hyper-V 会保留部分端口段，如 2928-3027，3000 正在其中）
+  const apiProxyTarget = env.VITE_API_PROXY_TARGET || process.env.VITE_API_PROXY_TARGET || 'http://localhost:3000';
+
+  return {
   plugins: [
     vue(),
     // 性能优化插件：preload + 关键 CSS 内联 + CDN 支持
@@ -57,4 +61,5 @@ export default defineConfig({
     },
     chunkSizeWarningLimit: 600,
   },
+  };
 });

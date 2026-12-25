@@ -183,6 +183,41 @@ function splitSentences(paragraph, targetMinLen = 25) {
 }
 
 /**
+ * 超长父段落二次切分（防单个父段落吃满上下文预算）
+ *
+ * 合并后的章节块可能上万字（PDF 提取无段落分隔时整章并成一块，实测 19712 字），
+ * 检索命中后上下文 6000 字预算被单段吃满并截断，后半内容永远进不了 prompt。
+ * 按行贪心累积切分，每段 ≤ maxLen；单行超长时按句子切。
+ */
+function splitOversizedParagraphs(paragraphs, maxLen = 3000) {
+  if (!maxLen || maxLen <= 0) return paragraphs;
+  const out = [];
+  for (const p of paragraphs) {
+    if (p.length <= maxLen) { out.push(p); continue; }
+    const lines = p.split('\n');
+    let buf = '';
+    const flush = () => { if (buf.trim()) out.push(buf); buf = ''; };
+    for (const line of lines) {
+      if (line.length > maxLen) {
+        flush();
+        // 超长单行：按句子切（目标长度 maxLen，避免产生大量碎片）
+        const sents = splitSentences(line, maxLen);
+        for (const s of sents) {
+          if (buf && buf.length + s.length > maxLen) flush();
+          buf = buf ? `${buf}${s}` : s;
+        }
+        flush();
+        continue;
+      }
+      if (buf && buf.length + 1 + line.length > maxLen) flush();
+      buf = buf ? `${buf}\n${line}` : line;
+    }
+    flush();
+  }
+  return out;
+}
+
+/**
  * 将文本按段落分割（含碎片段落合并）
  *
  * 场景：mammoth 提取 DOCX 后产生大量碎片化短段落
@@ -192,11 +227,17 @@ function splitSentences(paragraph, targetMinLen = 25) {
  *   1. 按 \n\n 初始分割
  *   2. 按 `一、` / `二、` / … 章节标题合并同节内所有段落为一个语义块
  *   3. 无章节标题时，退化为相邻短段落合并（< 30 字）
+ *   4. 超长段落二次切分（≤ maxParentChars，防止单段吃满上下文预算）
  */
 function splitParagraphs(text) {
   if (!text) return [];
-  const rawParas = stripFrontmatter(String(text)).split(/\n\n+/).map(p => p.trim()).filter(p => p.length > 0);
-  return mergeBySection(rawParas);
+  // \f 分页符转空串（页间已有 \n\n 分隔；残留的 \f 会混入 chunk 文本）
+  const rawParas = stripFrontmatter(String(text).replace(/\f/g, ''))
+    .split(/\n\n+/)
+    .map(p => p.trim())
+    .filter(p => p.length > 0);
+  const merged = mergeBySection(rawParas);
+  return splitOversizedParagraphs(merged, config.document?.maxParentChars ?? 3000);
 }
 
 function blockLines(paragraph) {
@@ -376,6 +417,7 @@ module.exports = {
   mergeBySectionHeadings,
   mergeShortParagraphs,
   splitParagraphs,
+  splitOversizedParagraphs,
   splitSentences,
   mergeShortSentences,
   blockLines,

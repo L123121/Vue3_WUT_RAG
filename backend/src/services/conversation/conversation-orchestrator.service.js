@@ -25,56 +25,46 @@ class ConversationOrchestrator {
   async routeIntent(message, context = {}, history = []) {
     if (!this.intentRoutingEnabled) return null;
 
-    let mode = this.decisionModel?.mode || this.decisionModel?.getMode?.() || "off";
+    const mode = this.decisionModel?.mode || this.decisionModel?.getMode?.() || "off";
     try {
-      // 明确命中零成本高置信规则时不调用 Jev，保护首包延迟和成本。
-      const quickRoute = typeof this.intentRouter.fastRoute === "function"
-        ? this.intentRouter.fastRoute(message)
-        : null;
-      if (quickRoute) {
-        logEvent("info", "intent_route", { via: "fast", intent: quickRoute.intent, route: quickRoute.route });
-        return quickRoute;
-      }
-
-      mode = this.decisionModel?.mode || this.decisionModel?.getMode?.() || "off";
-      // 扶正默认开启后，未配置 JEV_API_KEY 的部署 enabled=false，静默直落基线路由（避免逐条告警）
-      if (mode !== "off" && this.decisionModel?.enabled === false) {
+      // JEV 未启用（未配 Key 等）→ 静默走基线路由（fastRoute → 兜底），避免逐条告警
+      if (mode === "off" || this.decisionModel?.enabled === false) {
         return await this.intentRouter.route(message);
       }
+
       const shouldEvaluate = this.decisionModel?.shouldEvaluate?.({
         runId: context.runId,
         traceId: context.traceId,
       }) === true;
-      if (!shouldEvaluate || mode === "off") return await this.intentRouter.route(message);
 
+      // shadow（观察期）：基线照常返回，后台比对不阻塞、不改变路由
       if (mode === "shadow") {
         const baseline = await this.intentRouter.route(message);
-        void this._runJevShadow({ message, history, context, baseline });
+        if (shouldEvaluate) {
+          void this._runJevShadow({ message, history, context, baseline });
+        }
         return baseline;
       }
 
-      if (mode === "canary") {
-        const [baselineResult, decisionResult] = await Promise.allSettled([
-          this.intentRouter.route(message),
-          this.decisionModel.decideRoute({ message, history, signal: context.signal, traceId: context.traceId }),
-        ]);
-        if (decisionResult.status === "fulfilled") {
-          const baseline = baselineResult.status === "fulfilled" ? baselineResult.value : null;
-          return this._applyJevDecision(decisionResult.value, mode, baseline);
-        }
-        if (baselineResult.status === "fulfilled") {
-          return this._markJevFallback(baselineResult.value, mode, decisionResult.reason);
-        }
-        throw decisionResult.reason || baselineResult.reason;
+      // canary 的放量分桶收敛在 shouldEvaluate：未放量的请求静默走基线
+      if (!shouldEvaluate) {
+        return await this.intentRouter.route(message);
       }
 
+      // canary / enforce：JEV 优先决策（fastRoute 降为失败兜底，不再前置短路）
       const decision = await this.decisionModel.decideRoute({
         message,
         history,
         signal: context.signal,
         traceId: context.traceId,
       });
-      return this._applyJevDecision(decision, mode, null);
+      logEvent("info", "intent_route", {
+        via: "jev",
+        intent: decision.intent,
+        route: decision.route,
+        confidence: decision.confidence,
+      });
+      return this._applyJevDecision(decision, mode, this._fastRouteMeta(message));
     } catch (err) {
       logEvent("warn", "conversation_jev_fallback", {
         code: err.code || "JEV_DECISION_FAILED",
@@ -88,6 +78,14 @@ class ConversationOrchestrator {
         return null;
       }
     }
+  }
+
+  /**
+   * JEV 决策时顺带记录 fastRoute 基线结果（仅作对照元数据，不影响决策）
+   */
+  _fastRouteMeta(message) {
+    if (typeof this.intentRouter.fastRoute !== "function") return null;
+    return this.intentRouter.fastRoute(message) || null;
   }
 
   async _runJevShadow({ message, history, context, baseline }) {

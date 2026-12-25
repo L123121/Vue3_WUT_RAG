@@ -95,6 +95,25 @@ describe('IndexingService 切片结构', () => {
     expect(paras[0]).toContain('三校合并');
     expect(paras[1]).toContain('二、校区分布');
   });
+
+  it('超长父段落二次切分（每段 ≤ maxParentChars，防单段吃满上下文预算）', () => {
+    // 单节 200 行 × 40 字 ≈ 8000 字，远超 3000 上限
+    const lines = Array.from({ length: 200 }, (_, i) => `第${i}行 ${'软件工程培养方案内容'.repeat(4)}`);
+    const text = ['一、教学进程表', ...lines].join('\n\n');
+    const paras = svc._splitParagraphs(text);
+    expect(paras.length).toBeGreaterThan(1);
+    for (const p of paras) expect(p.length).toBeLessThanOrEqual(3000);
+    expect(paras.join('\n')).toContain('第0行');
+    expect(paras.join('\n')).toContain('第199行');
+  });
+
+  it('\\f 分页符不混入 chunk 文本', () => {
+    const text = '第一页内容。\f\n\n第二页内容。';
+    const paras = svc._splitParagraphs(text);
+    expect(paras.join('')).not.toContain('\f');
+    expect(paras.join('')).toContain('第一页内容');
+    expect(paras.join('')).toContain('第二页内容');
+  });
 });
 
 /**

@@ -286,6 +286,7 @@ function buildEffectiveConfigSnapshot(cfg = require('../../config'), env = proce
       normalizeEnabled: cfg.docNormalize?.enabled,
       dedupEnabled: cfg.document?.dedupEnabled,
       adaptiveChunking: cfg.document?.adaptiveChunking,
+      maxParentChars: cfg.document?.maxParentChars,
     },
     ocr: {
       enabled: Boolean(cfg.ocr?.enabled),

@@ -45,11 +45,19 @@ async function buildParentContext(svc, message, topChunks, options, tracer) {
     const RERANK_MAX_INPUT = 20;
     parentCandidates.sort((a, b) => (b.bestChunk?.score || 0) - (a.bestChunk?.score || 0));
     const rerankCandidates = parentCandidates.slice(0, selectRerankCount(parentCandidates, RERANK_MAX_INPUT));
-    const rerankInput = rerankCandidates.map(m => ({
-      text: m.parentText || m.bestChunk?.text || '',
-      score: m.bestChunk?.score || 0,
-      _match: m,
-    }));
+    const rerankInput = rerankCandidates.map(m => {
+      const body = m.parentText || m.bestChunk?.text || '';
+      // 文档标题作为 rerank 上下文前缀：切分后的表格/片段父段本身不含标题词，
+      // 问句里带"软件工程专业…"时 cross-encoder 会把纯表格段打 0.1 分（实测），
+      // 补上标题后同一问句该段落回到第 1（0.997）。仅用于打分，不进上下文。
+      const title = m.bestChunk?.title || '';
+      const text = title && !body.startsWith(title) ? `${title}\n${body}` : body;
+      return {
+        text,
+        score: m.bestChunk?.score || 0,
+        _match: m,
+      };
+    });
     const parentRerankStart = Date.now();
     const allRanked = await svc.rerankerService.rerank(message, rerankInput, parentCandidates.length);
     svc._recordTraceStage(tracer, 'rerank', parentRerankStart, true, {
@@ -222,4 +230,4 @@ async function runRAGPipeline(svc, message, history = [], options = {}) {
   };
 }
 
-module.exports = { runRAGPipeline, selectRerankCount };
+module.exports = { runRAGPipeline, selectRerankCount, buildParentContext };

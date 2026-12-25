@@ -218,6 +218,10 @@ function isTableLikePage(pageText) {
   let pipeLines = 0; // 含 | 的行数
   let separatorLines = 0; // ASCII 表格分隔符行（---- / +---+ / ====）
   let headerHintLines = 0; // 含表头关键词且字段数 ≥2 的行数
+  let longDigitLines = 0; // 长数字串行（课程编号/粘连学分等 ≥8 位连续数字）
+  let pureNumericLines = 0; // 纯数字/符号行（整行仅数字/点/反斜杠/空白且含 ≥3 位数字）
+  let checkMatrixLines = 0; // √ 矩阵行（行内 ≥2 个 √，如培养目标实现矩阵）
+  const longLineCounts = new Map(); // 长行重复计数（表格拍平后列内容重复出现）
   const fieldCountMap = new Map(); // 字段数 → 出现次数（列对齐信号）
 
   for (const line of lines) {
@@ -225,6 +229,16 @@ function isTableLikePage(pageText) {
     // ASCII 表格分隔符：去空格后全是 + - = | 且长度 ≥ 4
     const compact = line.replace(/ /g, '');
     if (/^[+\-=|]+$/.test(compact) && compact.length >= 4) separatorLines++;
+
+    // 信号⑤：粘连长数字（PDF 表格拍平后课程编号/学分学时连成串，如 "10124221083"）
+    if (/\d{8,}/.test(line)) longDigitLines++;
+    // 信号⑥：纯数字/符号行（学分表拍平后 "353339 \22.5"、"10175" 这类行）
+    const compactNoSpace = line.replace(/\s/g, '');
+    if (/^[\d.\\]+$/.test(compactNoSpace) && (compactNoSpace.match(/\d/g) || []).length >= 3) pureNumericLines++;
+    // 信号⑦：√ 矩阵行（培养目标/毕业要求支撑矩阵）
+    if ((line.match(/√/g) || []).length >= 2) checkMatrixLines++;
+    // 信号⑧：重复长行（表格拍平后每列内容在多行重复出现）
+    if (line.length >= 12) longLineCounts.set(line, (longLineCounts.get(line) || 0) + 1);
 
     // 按 2+ 连续空格切分字段（列对齐场景，如 "姓名    学号    电话"）
     const fields = line.split(/\s{2,}/).filter(Boolean);
@@ -235,6 +249,8 @@ function isTableLikePage(pageText) {
   }
 
   const totalMultiField = [...fieldCountMap.values()].reduce((a, b) => a + b, 0);
+  const longLineTotal = [...longLineCounts.values()].reduce((a, b) => a + b, 0);
+  const dupLongLines = [...longLineCounts.values()].reduce((a, n) => a + (n > 1 ? n - 1 : 0), 0);
 
   // 信号①：Markdown/CSV 竖线表格
   if (pipeLines >= 3) return true;
@@ -244,6 +260,14 @@ function isTableLikePage(pageText) {
   if ([...fieldCountMap.values()].some((n) => n >= 4) && totalMultiField >= 5) return true;
   // 信号④：表头关键词 + 多字段行 ≥2 行
   if (headerHintLines >= 2 && totalMultiField >= 4) return true;
+  // 信号⑤：长数字串行 ≥5 行（课程表拍平特征）
+  if (longDigitLines >= 5) return true;
+  // 信号⑥：纯数字/符号行 ≥2 行（学分表拍平特征）
+  if (pureNumericLines >= 2) return true;
+  // 信号⑦：√ 矩阵行 ≥3 行
+  if (checkMatrixLines >= 3) return true;
+  // 信号⑧：重复长行 ≥5 次且占长行 ≥25%（表格拍平后列内容重复）
+  if (dupLongLines >= 5 && longLineTotal > 0 && dupLongLines / longLineTotal >= 0.25) return true;
   return false;
 }
 
@@ -277,7 +301,25 @@ async function parsePDF(filePath) {
   if (pdfParse) {
     try {
       const dataBuffer = await fs.promises.readFile(filePath);
-      const data = await pdfParse(dataBuffer);
+      // 自定义 pagerender：默认实现把各页用 \n\n 直接拼接（无 \f 分页符），
+      // 导致 detectTablePages 的按页检测恒为 1 页而早退（表格 OCR 从未触发）。
+      // 这里在每页文本末尾补 \f，恢复页边界（2026-12-21 实测）。
+      const data = await pdfParse(dataBuffer, {
+        pagerender: async (pageData) => {
+          const textContent = await pageData.getTextContent({
+            normalizeWhitespace: false,
+            disableCombineTextItems: false,
+          });
+          let lastY;
+          let pageText = '';
+          for (const item of textContent.items) {
+            if (lastY === item.transform[5] || !lastY) pageText += item.str;
+            else pageText += '\n' + item.str;
+            lastY = item.transform[5];
+          }
+          return pageText + '\f';
+        },
+      });
       text = data.text || '';
     } catch (err) {
       logEvent('warn', 'file_upload_pdf_extract_failed', { error: err.message });

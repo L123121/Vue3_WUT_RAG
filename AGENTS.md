@@ -8,7 +8,7 @@
 - **Embedding / Reranker**：本地 ONNX，`bge-small-zh-v1.5`（512d 稠密 + BM25 稀疏）+ `bge-reranker-base` cross-encoder；权重 dtype 按缓存中实际存在的变体解析（`utils/onnx-model-variant.js`）。除生成环节外 RAG 链路零模型 API 调用
 - **关系数据 / 键值**：MySQL 默认（用户/会话/任务/附件/反馈），知识库与记忆等键值走 SQLite；无 MySQL 时 `DATABASE_BACKEND=sqlite`（本地开发即用此档）
 - **LLM**：OpenAI 兼容 Provider 可切换，代码默认 `step-3.7-flash`；**本地开发实际走本机 Magpie 网关**（`http://127.0.0.1:3425/v1`，路由组 `group/flash-easy`）。阿里云 ECS 已到期，生产环境归零，当前只有本地验证环境（无 nginx，后端端口 3600）
-- **结构化决策**：JEV `NeoHorse-Jev-4B`（tokenrhythm.studio）参与 chat/rag/agent 路由，**默认开启**（只有显式 `JEV_DECISION_ENABLED=false` 才关；未配 Key 时自动空转回退基线）；本地 `.env` 设 `shadow` 只比对不阻塞
+- **结构化决策**：JEV `NeoHorse-Jev-4B`（tokenrhythm.studio）参与 chat/rag/agent 路由，**默认开启**（只有显式 `JEV_DECISION_ENABLED=false` 才关；未配 Key 时自动空转回退基线）；本地 `.env` 用 `enforce`（JEV 优先决策，fastRoute 降为失败兜底，第 47 轮）
 - **OCR / 评测 / TTS**：Provider 各自独立绑定 —— OCR tokenrhythm `qwen3.8-flash`；评测 judge StepFun `step-3.5-flash` + 独立 Key；TTS StepFun `stepaudio-2.5-tts`
 - **语料口径**：`ragdata/` 中有 15 份文件自带 `source: 模拟数据（演示用）` 标注（虚构内容，非官方渠道），所有指标衡量的是**链路表现**而非校园信息真实性；评测语料清单 `scripts/rag-eval/corpus-manifest.json` 共 29 篇，本地知识库已对齐（29 篇 / 重建后约 7.6k chunks）
 
@@ -65,7 +65,7 @@ graph TB
 
 ```
 用户提问
-  ↓ 意图路由（fastRoute 零成本规则优先；未命中才走 JEV / LLM 分类 / chat 兜底）
+  ↓ 意图路由（enforce 模式下 JEV 优先决策 → 失败/低置信回退 fastRoute → chat 兜底；shadow 模式仍 fastRoute 优先）
   ↓ route=rag 才进入检索
 查询变体扩展：原问题 + 多轮指代改写 + 跨文档实体分解（默认开）
              + HyDE / Step-Back（默认关，灰度）
@@ -125,22 +125,19 @@ Markdown 表格 ≤5 数据行整表一个子块、大表按行切且每行带�
 
 > 2026-07-21 曾移除早期 Agent 系统（存档 `D:\武理小精灵_agent_存档`），V2.0 重新引入并裁剪。
 > 当前状态：工具调度默认启用，`AGENT_TOOL_ENABLED=false` 可一键回退 RAG；意图路由默认开，LLM 分类默认关；
-> **JEV 决策默认开启**（第 44 轮恢复），未配 Key 自动空转，本地 `.env` 用 `shadow` 只比对不阻塞。
+> **JEV 决策默认开启**（第 44 轮恢复），未配 Key 自动空转；本地 `.env` 用 `enforce`（第 47 轮：JEV 优先决策，fastRoute 降为失败兜底，+~400ms 首包延迟）。
 
 ```
 用户消息
   ↓ ConversationOrchestrator.routeIntent
-  ├─ fastRoute（零成本 ~0ms，命中即返回，不调 JEV / LLM，保护首包）
+  ├─ mode=enforce / canary 且 shouldEvaluate：JEV 先决策（via=jev，低于 minConfidence 0.55 / 失败 / 403 冷却 → 回落基线）
+  ├─ mode=shadow：基线先返回，后台记 jev_shadow_decision(agreement)（不改变路由）
+  │   基线 = fastRoute（零成本 ~0ms，命中即返回，不调 LLM）：
   │    问候/感谢/告别 → chat（纯 LLM，不触发检索）
   │    个人记忆召回（我的偏好/上次说过/还记得我…）→ agent（走 search_memory）
   │    明确多步任务（规划/分析/对比/权衡…）→ agent
   │    校园/课程/文档知识词（KNOWLEDGE_PATTERNS）→ rag
   │    其余模糊意图 → null（不硬路由，减少误判面）
-  ├─ JEV 决策（fastRoute 未命中且 enabled/available 时）
-  │    mode=shadow  → 基线路由照常返回，后台记 jev_shadow_decision(agreement)
-  │    mode=canary  → 基线与 JEV 并行，按 rolloutPercent 稳定分桶放量
-  │    mode=enforce → JEV choice 决策覆盖路由（低于 minConfidence 0.55 回落基线）
-  │    403 灰度未放量 → 冷却 5min 内 shouldEvaluate=false，静默走基线
   ├─ classify（LLM 分类兜底，INTENT_CLASSIFY_ENABLED=true 才启用，15s 超时不阻塞）
   └─ 兜底 _fallbackRoute → chat（未命中高置信知识意图时不强制检索）
   ↓
@@ -696,6 +693,31 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
 - 评测结果新增「当前基线」章节（92.2% / 0.891 / 0.891 / 93.8% + 分类 recall + badcase 分布），旧数据降级为「历史基线（保留备查）」，并纠正旧结论"候选池不够宽"的真实根因指向
 - 事实核对：模拟语料标注实为 **15 份**（README 写 14 份，未改 README，仅本文件按实测口径）；清单 29 篇、知识库 29 篇均已核对
 
+**46. PDF 表格 OCR 从未触发修复 + 超长父段切分 + rerank 标题前缀 + markdown 粘连修复（2026-12-21）**
+
+- 背景：用户反馈「软件工程培养计划」回答中学分表数字粘连（353339）、课程表缺失、markdown 粘连（`||`、`****`、`：##`）。排查发现三层问题叠加
+- ① PDF 表格页检测恒不触发（根因）：`pdf-parse` 默认 pagerender 用 `\n\n` 拼接各页（**无 `\f`**），`detectTablePages` 的 `split('\f')` 恒为 1 页早退 → `parsePDF` 传自定义 pagerender 每页末尾补 `\f`；`isTableLikePage` 新增 4 个启发式信号（长数字串 ≥8 位行 ≥5、纯数字/符号行 ≥2、√ 矩阵行 ≥3、重复长行 ≥5 且 ≥25%）→ 该 PDF 20 页命中 16 页（1,4-18）走 OCR 重建
+- ② 超长父段落：PDF 无段落分隔 → 章节合并出 19712 字父段，6000 字上下文预算被单段吃满截断 → `rag-chunker.splitParagraphs` 增加 `splitOversizedParagraphs`（`DOC_MAX_PARENT_CHARS` 默认 3000，按行贪心切、单行超长按句切），`\f` 转空串防混入 chunk；重入库后 19 父段（max 2992 字，原 3 父段 max 19712）
+- ③ rerank 标题前缀（切分暴露的新问题）：纯表格父段不含文档标题词，问句带「软件工程专业…」时 cross-encoder 打 0.11（加标题前缀后 0.997 排第 1）→ `rag-pipeline` rerankInput 拼 `${title}\n${parentText}`（仅打分不进上下文，parentText 不改）
+- ④ markdown 粘连规范化：前端 `normalizeBlockSyntax` 新增规则（中文标点后表格起始、`||` 表格行粘连、`****` 加粗粘连、中文后 `- **` 列表粘连、行首 `-`/`#` 缺空格）；`PARENT_CHILD_INSTRUCTIONS` 要求 5 加「表格每行独占一行/前后空行」；要求 3 改「引用文档编号标注来源即可，同一回答内不必每小节重复根据【文档 1】」
+- 重入库：删除旧档 + 重传 PDF（OCR 16 页，`qwen3.8-flash` detail=low）→ 326 chunks（原 198）、content 37891 字（原 29583）；`OCR_CONCURRENCY=4` + `FILE_PARSE_TIMEOUT_MS=300000` 写入本地 `.env`
+- 更正前轮误判：「第二父段 parentText 丢失」是 scroll 未翻页的假象（用 `next_page_offset` 翻完 198 点后 3 个父段各有 1 个点带 parentText，机制正常）
+- 测试：`table-detect` +5、`indexing.chunking` +2、新增 `rag-pipeline.rerank-title.test.js`(2)、`markdownConfig.normalize.test.js`(9)；e2e 5 个真实 LLM 用例显式超时 120-180s（Magpie 8-15s/次）；后端 100 文件 / 912 用例、前端 33 文件 / 254 用例全过，`lint:check` 清零
+
+**47. 本地环境排障 + 路由问题修复（2026-12-23）**
+
+- 背景：本次会话起手检查「项目能不能跑」时连续踩到环境与路由问题，逐项记录备查
+- ① Qdrant 6333 被 Hyper-V 保留段挡住（新问题）：WSL 里 Qdrant 没启动，拉起后 Windows 侧连 `localhost:6333` 失败。`netstat` 看无监听，`netsh interface ipv4 show excludedportrange protocol=tcp` 显示 **6331-6430 被保留（含 6333）**——WSL NAT 模式下 localhost 转发需在 Windows 侧绑定该端口，被保留段挡住（与第 43 轮 3000 端口同类问题，保留段重启后会漂移）。修复：Qdrant 换 **6443** 端口，配置写 `~/qdrant-run/config/config.yaml`（**注意 Qdrant 只认工作目录下 `config/config.yaml` 子目录里的配置**，放根目录 `config.yaml` 不生效，踩过坑），`backend/.env` 加 `QDRANT_URL=http://localhost:6443`（代码默认 `http://localhost:6333`，`.env` 原先没配）
+  - 排坑：`wsl -e bash -lc "cd ~/qdrant-run && nohup ./qdrant &"` 的进程随 bash 退出被杀（`nohup` 不够）→ 用 `setsid nohup ./qdrant < /dev/null > qdrant.log 2>&1 &` 才存活
+  - 排坑：从 Windows 侧 curl 本机地址要 `--noproxy '*'`（Clash 代理会拦截 localhost 请求）
+- ② vite 代理读不到 `.env`：`vite.config.js` 里 `process.env.VITE_API_PROXY_TARGET` 在配置解析期拿不到 `.env` 值（Vite 不自动注入 `process.env`），代理默认落 3000 → 500。修复：改 `defineConfig(({ mode }) => ...)` + `loadEnv(mode, process.cwd(), 'VITE_')` 显式读取；新建根 `.env`（`VITE_API_PROXY_TARGET=http://localhost:3600`）
+- ③ 路由词表漏词 + JEV 状态：用户问「软件工程培养计划」被路由到 chat（答非所问）。查日志 `intent_route via=fallback → chat` + `jev_decision_failed JEV_TIMEOUT`——两件事：fastRoute `KNOWLEDGE_PATTERNS` 只有「软件工程基础」（课程名）和「培养方案」，问的是「软件工程培养计划」差一个词没命中；且 JEV 处于 shadow 模式只比对不参与决策，超时（1500ms 阈值命中 1509ms）与路由无关
+  - 词表修复：`intent-router.service.js` 校园词补 `培养计划|修读计划|转专业`，课程词 `软件工程基础` → `软件工程` + 补 `深度学习|机器学习|红黑树`；`npm run eval:agent` 20/24 → **24/24**（4 条历史漏判一次修完）
+  - JEV 超时：`JEV_DECISION_TIMEOUT_MS` 1500 → 3000（实测单次 337ms、冷启动 732ms，1500 太紧）
+  - 用户要求「优先走 JEV」→ `JEV_DECISION_MODE=enforce` + `conversation-orchestrator.routeIntent` **重排优先级**：JEV 先决策（`via=jev`），`fastRoute` 从「前置短路」降为失败/低置信兜底；enforce 失败/低置信（minConfidence 0.55）/冷却期回落 `intentRouter.route()`（fastRoute → 兜底 chat）；`_fastRouteMeta()` 仅记录基线作对照元数据。实测「软件工程培养计划」→ route=rag via=jev conf 0.947，检索命中培养方案 PDF 并正确引用
+  - ⚠️ 行为变化：enforce 把 JEV 决策串在首包之前（+~400ms）；「还记得我…」类记忆问题 JEV 判 chat（0.97）走 chat 的记忆注入而不再走 agent `search_memory` 链路
+- 测试：`intent-router.test.js`(34) / `conversation-orchestrator.test.js`(8) / `jev-decision.service.test.js`(20) 全过
+
 ### ❌ 尝试但退回
 
 **BM25 Function（2025-07-14）**
@@ -823,10 +845,11 @@ JUDGE_MODEL=step-3.5-flash
 
 # 结构化决策（JEV，默认开启；未配 Key 自动空转回退基线路由）
 JEV_DECISION_ENABLED=true        # 只有显式 false 才关闭
-JEV_DECISION_MODE=enforce        # 未指定时默认；本地 .env 用 shadow 只比对不阻塞
+JEV_DECISION_MODE=enforce        # 未指定时默认；本地 .env 现用 enforce（2026-12-23 由 shadow 切来）
 JEV_API_KEY=...
 JEV_DECISION_ENDPOINT=https://tokenrhythm.studio/v1/decision
 JEV_DECISION_MODEL=NeoHorse-Jev-4B
+JEV_DECISION_TIMEOUT_MS=3000     # 本地实测 337ms/冷启动 732ms，1500 太紧会 JEV_TIMEOUT
 JEV_DECISION_MIN_CONFIDENCE=0.55
 JEV_DECISION_UNAVAILABLE_COOLDOWN_MS=300000   # 403 灰度未放量后的冷却
 
@@ -837,7 +860,7 @@ EMBEDDING_DIMENSIONS=512
 EMBEDDING_SPARSE_IDF=true        # BM25 idf + 长度归一化；改动需全量重索引
 
 # 向量库（Qdrant 独立服务，唯一后端；文件持久化版已移除）
-QDRANT_URL=http://localhost:6333
+QDRANT_URL=http://localhost:6333   # 本地 .env 实际用 6443（Hyper-V 保留段 6331-6430 挡住 6333，见第 47 轮）
 # 混合检索融合权重（通道内归一化默认开启，RAG_FUSION_NORM=false 回退）
 RAG_VECTOR_WEIGHT=0.6
 RAG_SPARSE_WEIGHT=0.4
@@ -882,6 +905,7 @@ DOC_CLEAN_MIN_PAGES=3            # 位置法最小分页数
 DOC_CLEAN_REPEAT_RATIO=0.3       # 页眉/页脚候选行的跨页重复占比阈值
 DOC_DEDUP_ENABLED=true
 DOC_ADAPTIVE_CHUNKING=true       # 场景化子块切割（FAQ 整条/表格/列表条目）；false 回退 25 字符句子包
+DOC_MAX_PARENT_CHARS=3000        # 超长父段二次切分上限（2026-12-21）；改动需全量重索引
 
 # LLM-as-judge 评测（独立 Key；双判抽样量化 judge 一致性）
 JUDGE_DOUBLE_JUDGE_RATIO=0.1     # 每 10 条抽 1 条复判，两次四指标差均 ≤0.1 判一致；0 关闭
@@ -913,7 +937,8 @@ OCR_ENABLED=true
 OCR_MODEL=step-1o-turbo-vision
 OCR_DETAIL=low          # low≈169 token/图；表格细节切 high（按图大小计费）
 OCR_MAX_PAGES=30        # 扫描 PDF 识别页数上限（成本闸门）
-OCR_CONCURRENCY=2       # 页级识别并发上限
+OCR_CONCURRENCY=2       # 页级识别并发上限（本地 .env 用 4：表格重建 16 页需 ~65s，并发 2 会超解析超时）
+FILE_PARSE_TIMEOUT_MS=120000  # 上传解析 Worker 超时；本地 .env 用 300000（表格重建长任务）
 OCR_PDF_MIN_CHARS=30    # pdf-parse 提取文本低于该阈值判定扫描件 → OCR 兜底
 OCR_TABLE_ENABLED=true  # 文本型 PDF 表格页检测 + 按页 OCR 重建 Markdown 表格（复用视觉模型，仅命中页计费）
 ```

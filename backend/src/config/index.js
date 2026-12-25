@@ -230,6 +230,8 @@ module.exports = {
     dedupEnabled: process.env.DOC_DEDUP_ENABLED !== 'false',
     // 场景化子块切割：FAQ 整条 / 表格整表或按行 / 列表按条目（默认开；false 回退 25 字符句子包）
     adaptiveChunking: process.env.DOC_ADAPTIVE_CHUNKING !== 'false',
+    // 父段落最大字数：超长章节块按行二次切分（防止单段吃满 6000 字上下文预算）
+    maxParentChars: numberEnv(process.env.DOC_MAX_PARENT_CHARS, 3000, { min: 500, max: 20000, integer: true }),
   },
   // RAG 检索链路配置
   rag: {
