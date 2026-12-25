@@ -18,6 +18,7 @@ const routeEntries = {
   '/workbench': { loader: () => import('../views/CampusWorkbench.vue') },
   '/knowledge': { loader: () => import('../views/KnowledgeBase.vue') },
   '/wiki': { loader: () => import('../views/WikiBrowse.vue') },
+  '/graph': { loader: () => import('../views/KnowledgeGraph.vue') },
   '/eval': { loader: () => import('../views/EvalScoring.vue'), requiresDevEval: true },
   '/feedback': { loader: () => import('../views/RagFeedback.vue'), requiresAdmin: true },
   '/dashboard': { loader: () => import('../views/OperationsDashboard.vue'), requiresAdmin: true },

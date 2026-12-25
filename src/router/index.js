@@ -43,6 +43,12 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
+    path: '/graph',
+    name: 'KnowledgeGraph',
+    component: () => import('../views/KnowledgeGraph.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
     path: '/wiki/:idOrSlug',
     name: 'WikiEntry',
     component: () => import('../views/WikiEntry.vue'),

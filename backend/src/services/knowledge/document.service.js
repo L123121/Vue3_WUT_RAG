@@ -389,6 +389,15 @@ class DocumentService {
       } catch (error) {
         logEvent('warn', 'wiki_metadata_cleanup_failed', { docId, error: error.message });
       }
+      // 知识图谱联动：摘除对应 Entity 与 Document 桥接节点（级联清边）
+      if (config.graph?.enabled !== false) {
+        try {
+          const { GraphBuilder } = require('../graph/graph-builder.service');
+          await new GraphBuilder({ documentService: this }).removeDocument(docId);
+        } catch (error) {
+          logEvent('warn', 'kg_document_cleanup_failed', { docId, error: error.message });
+        }
+      }
     }
     this._markCorpusChanged('document_delete', docId);
 

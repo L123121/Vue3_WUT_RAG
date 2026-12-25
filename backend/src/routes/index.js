@@ -4,6 +4,7 @@ const ragRoutes = require('./rag.routes');
 const evalRoutes = require('./eval.routes');
 const shareRoutes = require('./share.routes');
 const wikiRoutes = require('./wiki.routes');
+const graphRoutes = require('./graph.routes');
 
 const router = Router();
 
@@ -13,6 +14,7 @@ router.use('/rag', ragRoutes);
 router.use('/eval', evalRoutes);
 router.use('/share', shareRoutes);
 router.use('/wiki', wikiRoutes);
+router.use('/graph', graphRoutes);
 router.use('/campus', require('./campus.routes').createCampusRouter());
 router.use('/agent-runs', require('./agent-runs.routes').createAgentRunsRouter());
 router.use('/config', require('./config.routes').router);

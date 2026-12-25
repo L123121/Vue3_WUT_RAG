@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { X, BookOpen, Database, ExternalLink } from 'lucide-vue-next';
+import { X, BookOpen, Database, ExternalLink, Network } from 'lucide-vue-next';
 import MarkdownRenderer from './MarkdownRenderer.vue';
 import { citationTarget, citationSourceDetails } from '../../utils/citations.js';
 import { trapTabKey } from '../../utils/focusTrap.js';
@@ -42,6 +42,16 @@ const handleDialogKeydown = (event) => {
 
 const target = () => citationTarget(props.popup?.source);
 const details = computed(() => citationSourceDetails(props.popup?.source || {}));
+
+// 图谱导航来源：sourceType=graph 时展示锚定概念与推理路径（轻量徽标，不改跳转逻辑）
+const graphInfo = computed(() => {
+  const source = props.popup?.source;
+  if (!source || source.sourceType !== 'graph') return null;
+  return {
+    concept: source.graphConcept || '',
+    path: Array.isArray(source.graphPath) ? source.graphPath : [],
+  };
+});
 
 // 知识库：管理视角，带关键词高亮定位
 const openSourceInKnowledgeBase = () => {
@@ -89,6 +99,19 @@ const openSourceInWiki = () => {
           </div>
           <!-- Content -->
           <div class="p-5 overflow-y-auto flex-1 space-y-4">
+            <!-- 图谱导航徽标：概念锚定 + 推理路径 -->
+            <div v-if="graphInfo" class="rounded-xl border border-violet-200 dark:border-violet-800 bg-violet-50/70 dark:bg-violet-900/15 p-3">
+              <p class="text-xs font-bold text-violet-700 dark:text-violet-300 inline-flex items-center gap-1.5">
+                <Network :size="13" />
+                图谱导航
+              </p>
+              <p v-if="graphInfo.concept" class="mt-1 text-[11px] text-violet-600/90 dark:text-violet-400/80">
+                锚定概念：{{ graphInfo.concept }}
+              </p>
+              <p v-if="graphInfo.path.length" class="mt-1 text-[10px] text-violet-500/80 dark:text-violet-400/60">
+                路径：{{ graphInfo.path.map(step => `${step.fromName} → ${step.toName}`).join('；') }}
+              </p>
+            </div>
             <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-gray-700 dark:bg-gray-800/60">
               <p class="text-xs font-semibold text-amber-700 dark:text-amber-300" role="status">{{ details.status }}</p>
               <dl v-if="details.facts.length" class="mt-3 grid grid-cols-[5rem_minmax(0,1fr)] gap-x-2 gap-y-2 text-xs leading-5">

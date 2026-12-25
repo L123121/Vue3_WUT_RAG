@@ -370,6 +370,16 @@ module.exports = {
     relationCompileMaxRelated: Math.min(Math.max(parseInt(process.env.WIKI_RELATION_MAX_RELATED, 10) || 5, 1), 10),
     relationCompileTimeoutMs: parseInt(process.env.WIKI_RELATION_TIMEOUT_MS, 10) || 8000,
   },
+  // 知识图谱（2026-12-26 新增，GraphRAG 设计方案校园落地）：受控 Schema 建图与三态锚定。
+  // KG_ENABLED=false 一键回退关闭（前端页面显示未启用，文档删除不再联动清图）
+  graph: {
+    enabled: process.env.KG_ENABLED !== 'false',
+    // LLM 语义补边草稿：KG_SEMANTIC_DRAFT=false 时重建只跑确定性层，零 Token
+    semanticDraftEnabled: process.env.KG_SEMANTIC_DRAFT !== 'false',
+    // 对话 RAG 三态闸门（2026-12-26）：found→图谱导航管道；ambiguous→候选辅助；
+    // not_found→降级 Qdrant（校园图谱是词条/章节概念子集，不对正文细节问题硬拒答）
+    ragGateEnabled: process.env.KG_RAG_GATE !== 'false',
+  },
   // 记忆系统（2026-09-03 新增）：LLM 记忆提取与分类治理
   memory: {
     // LLM 记忆提取：从每轮对话中抽取 偏好/错误反馈/事实/外部参考 四类记忆（fire-and-forget，

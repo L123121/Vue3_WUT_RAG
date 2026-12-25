@@ -28,6 +28,7 @@ const { buildFollowups } = require('./rag-followups.service');
 const ragPipeline = require('./rag-pipeline.service');
 const ragGeneration = require('./rag-generation.service');
 const { tryWikiPipeline, mergeWikiAndRagPipelines } = require('./rag-wiki-pipeline.service');
+const { tryGraphPipeline } = require('./rag-graph-gate.service');
 const { drainChat } = require('./rag-chat-drain.service');
 const { logEvent } = require('../observability/observability.service');
 
@@ -123,6 +124,16 @@ class RagService {
     return tryWikiPipeline(this, message, options);
   }
 
+  /**
+   * 对话图谱三态闸门（2026-12-26 新增）：
+   * - found → 图谱导航管道（sourceKind=graph，优先于 Wiki）
+   * - ambiguous → 返回 { state:'ambiguous', candidates, candidateDocs } 供上层作辅助
+   * - not_found / 异常 → null（透明降级到 Wiki/Qdrant）
+   */
+  async _tryGraphPipeline(message, options = {}) {
+    return tryGraphPipeline(this, message, options);
+  }
+
   _mergeWikiAndRagPipelines(wikiPipeline, ragPipeline, maxContextLength = this.maxContextLength) {
     return mergeWikiAndRagPipelines(wikiPipeline, ragPipeline, maxContextLength);
   }
@@ -138,14 +149,51 @@ class RagService {
     const ownsTracer = !options.tracer;
     const totalStart = Date.now();
 
-    const wikiPipeline = await this._tryWikiPipeline(message, options);
+    // 图谱三态闸门（2026-12-26）：found 时直接用图谱导航管道，跳过 Wiki/Qdrant；
+    // ambiguous 时把候选作为辅助；not_found/异常透明降级
+    const graphGate = await this._tryGraphPipeline(message, options);
+    const graphPipeline = graphGate && graphGate.state !== 'ambiguous' ? graphGate : null;
+    const graphAux = graphGate?.state === 'ambiguous' ? graphGate : null;
+
+    const wikiPipeline = graphPipeline ? null : await this._tryWikiPipeline(message, options);
     const useWikiHybrid = wikiPipeline && this.wikiFirstHybridEnabled && options.wikiHybrid !== false;
-    const ragPipelineResult = !wikiPipeline || useWikiHybrid
+    const ragPipelineResult = !graphPipeline && (!wikiPipeline || useWikiHybrid)
       ? await this._runRAGPipeline(message, history, { ...options, tracer })
       : null;
-    const pipeline = useWikiHybrid
+    let pipeline = useWikiHybrid
       ? this._mergeWikiAndRagPipelines(wikiPipeline, ragPipelineResult, options.maxContextLength || this.maxContextLength)
-      : (wikiPipeline || ragPipelineResult);
+      : (graphPipeline || wikiPipeline || ragPipelineResult);
+
+    // ambiguous：把候选文档作为辅助来源拼入（消歧辅助，不改变主检索结论）
+    if (graphAux?.candidateDocs?.length && pipeline) {
+      const auxSources = graphAux.candidateDocs.slice(0, 2).map((doc) => ({
+        id: doc.docId,
+        docId: doc.docId,
+        title: doc.title,
+        category: doc.domain,
+        score: doc.weight * 0.5, // 辅助来源权重折半
+        sourceType: 'graph_aux',
+        graphConcept: doc.conceptName,
+      }));
+      pipeline = {
+        ...pipeline,
+        sources: [...(pipeline.sources || []), ...auxSources],
+        retrieval: {
+          ...(pipeline.retrieval || {}),
+          graphAmbiguous: graphAux.candidates.map((c) => c.name),
+        },
+      };
+    }
+
+    if (!pipeline) {
+      // 图谱/ Wiki/Qdrant 全空：与 no_documents 同形
+      pipeline = {
+        context: '', sources: [], topChunks: [],
+        retrieval: { channels: [], hasResults: false },
+        questionType: null, rewrittenQuery: message,
+        hasReliableCandidates: false, fallbackReason: 'no_reliable_sources',
+      };
+    }
 
     if (!pipeline.hasReliableCandidates) {
       return ownsTracer ? this._finishTrace(tracer, {
@@ -344,10 +392,49 @@ class RagService {
       ? this._mergeWikiAndRagPipelines(wikiPipeline, ragPipelineResult, options.maxContextLength || this.maxContextLength)
       : (wikiPipeline || ragPipelineResult);
 
+    // 图谱三态闸门（2026-12-26）：放在 Wiki 之后、Qdrant 之前评估——
+    // found 时图谱导航管道直接替代 Wiki/Qdrant（图谱是更精确的导航源）；
+    // not_found/ambiguous 时保持 Wiki/Qdrant 结果，ambiguous 附候选辅助。
+    // 闸门任何异常都静默降级（与 tryWikiPipeline 同一模式：故障不拖垮对话主链路）
+    if (options.graphGate !== false) {
+      let graphGate = null;
+      try {
+        graphGate = await this._tryGraphPipeline(message, options);
+      } catch (error) {
+        const { logEvent } = require('../observability/observability.service');
+        logEvent('warn', 'rag_graph_gate_stream_failed', { error: error.message });
+        graphGate = null;
+      }
+      if (graphGate && graphGate.state !== 'ambiguous' && graphGate.hasReliableCandidates) {
+        pipeline = graphGate;
+        // 图谱命中的来源/检索事件优先于 Wiki 事件下发
+        yield { type: 'retrieval', retrieval: pipeline.retrieval, traceId: tracer.traceId, trace: tracer.toSummary() };
+        yield { type: 'sources', sources: pipeline.sources };
+      } else if (graphGate?.state === 'ambiguous' && graphGate.candidateDocs?.length && pipeline) {
+        const auxSources = graphGate.candidateDocs.slice(0, 2).map((doc) => ({
+          id: doc.docId,
+          docId: doc.docId,
+          title: doc.title,
+          category: doc.domain,
+          score: doc.weight * 0.5,
+          sourceType: 'graph_aux',
+          graphConcept: doc.conceptName,
+        }));
+        pipeline = {
+          ...pipeline,
+          sources: [...(pipeline.sources || []), ...auxSources],
+          retrieval: { ...(pipeline.retrieval || {}), graphAmbiguous: graphGate.candidates.map((c) => c.name) },
+        };
+      }
+    }
+
+    // 图谱命中时已提前 yield retrieval/sources，这里不再重复；Wiki/hybrid 走原透传分支
     if (pipeline.sourceKind === 'wiki' || pipeline.sourceKind === 'hybrid') {
       yield { type: 'retrieval', retrieval: pipeline.retrieval, traceId: tracer.traceId, trace: tracer.toSummary() };
       yield { type: 'sources', sources: pipeline.sources };
     }
+    // 图谱管道 questionType 未分类时兜底（生成层的流程卡片判定依赖它）
+    if (!pipeline.questionType) pipeline.questionType = this.classifyQuestion(message);
 
     // 先 yield 管道中收集的事件
     for (const event of events) {
