@@ -18,6 +18,7 @@
 
 const { WikiService } = require("../wiki/wiki.service");
 const { parseFrontMatter } = require("../../utils/source-metadata");
+const { parseJsonArrayFromText } = require("../../utils/json-parse");
 const { GraphStore } = require("./graph-store.service");
 const { EDGE_TYPES, NODE_TYPES, EDGE_DEFAULT_WEIGHT, EDGE_MATRIX } = require("./graph-schema.service");
 const { logEvent } = require("../observability/observability.service");
@@ -89,180 +90,174 @@ function extractConceptCandidates(content) {
 }
 
 /**
- * 层 1 确定性抽取：从文档列表构建 Domain / Entity / Term / Document 节点与确定边
+ * 层 1 确定性抽取：从文档列表构建 Domain / Entity / Term / Document 节点与确定边。
+ *
+ * 单轮解析（2026-12-26 可维护性重构）：每篇文档的 front-matter / 章节概念 / 标签
+ * 只解析一次并缓存到 prepared，概念集合的推导只有这一处事实来源——此前
+ * 「注册概念」与「生成边」两轮各推导一遍，改一处忘另一处就会产生孤立节点。
+ * 节点用 Map 按 id 去重，不再依赖 upsertNode 的 merge 兜底。
  */
 function extractDeterministic(documents, wikiMetas) {
-  const nodes = [];
+  const nodeById = new Map();
   const edges = [];
-  const domains = new Map(); // groupName → { docCount }
+  const domains = new Map(); // groupName → docCount
 
-  for (const doc of documents) {
-    const meta = wikiMetas[doc.id];
-    const visible = !!meta?.visible;
-    const group = asText(doc.category).split(":")[0] || "未分类";
-    domains.set(group, (domains.get(group) || 0) + 1);
+  const addNode = (node) => {
+    if (!nodeById.has(node.id)) nodeById.set(node.id, node);
+  };
+  const domainOf = (category) => asText(category).split(":")[0] || "未分类";
 
-    const entityId = entityIdOf(doc.id);
-    nodes.push({
-      id: entityId,
+  // ===== 单轮解析：每篇文档只解析一次 =====
+  const prepared = documents.map((doc) => {
+    const { meta, body } = parseFrontMatter(doc.content);
+    const title = asText(doc.title).trim();
+    const domain = domainOf(doc.category);
+    // tags: [A, B] 被 source-metadata 的单行解析压成字符串，这里自行拆
+    const tags = extractTags(meta)
+      .map((tag) => asText(tag).trim().slice(0, 24))
+      .filter((tag) => tag && tag !== title);
+    return {
+      doc,
+      title,
+      domain,
+      tags,
+      headings: extractConceptCandidates(body).slice(0, CONCEPT_MAX_PER_DOC),
+      visible: !!wikiMetas[doc.id]?.visible,
+    };
+  });
+
+  // ===== 概念 canonical 表：首次出现决定规范名、归属域与来源类型 =====
+  // 让三态闸门能锚定「进程与线程」「银行家算法」这类术语，而非只能命中整篇词条标题
+  const conceptByKey = new Map();
+  const registerConcept = (name, domain, sourceType) => {
+    const normalized = asText(name).trim();
+    if (!normalized) return;
+    const key = normalized.toLowerCase();
+    if (!conceptByKey.has(key)) conceptByKey.set(key, { name: normalized, domain, sourceType });
+  };
+  for (const item of prepared) {
+    registerConcept(item.title, item.domain, "title");
+    for (const heading of item.headings) registerConcept(heading, item.domain, "heading");
+    for (const tag of item.tags) registerConcept(tag, item.domain, "tag");
+  }
+
+  // ===== 词条 / 文档 / 域节点 =====
+  for (const item of prepared) {
+    const { doc, title, domain, visible } = item;
+    domains.set(domain, (domains.get(domain) || 0) + 1);
+
+    addNode({
+      id: entityIdOf(doc.id),
       type: NODE_TYPES.ENTITY,
-      name: asText(doc.title),
-      domain: group,
+      name: title,
+      domain,
       summary: "",
       docId: doc.id,
       visible,
       confidence: 1.0,
       origin: "rule",
     });
-
     // Document 桥接节点：独立挂载，不污染语义主图（方案 §3.1）
-    nodes.push({
+    addNode({
       id: docNodeIdOf(doc.id),
       type: NODE_TYPES.DOCUMENT,
-      name: asText(doc.title),
-      domain: group,
+      name: title,
+      domain,
       docId: doc.id,
       visible,
       confidence: 1.0,
       origin: "rule",
     });
-    // Document → Entity 单向关联（矩阵允许的组合），只作"哪篇文档讲它"的回查定位
+    // Document → Entity 单向关联，只作"哪篇文档讲它"的回查定位
     edges.push({
       fromId: docNodeIdOf(doc.id),
-      toId: entityId,
+      toId: entityIdOf(doc.id),
       relation: EDGE_TYPES.MENTIONS,
       origin: "rule",
       confidence: 1.0,
       sourcePath: doc.id,
       reason: "词条源文档",
     });
-    // Entity → Domain 归属：矩阵只允许 Domain-PART_OF→Domain，Entity→Domain 无边，
-    // 用节点属性 domain 表达归属，避免为层级造非法边
+    // Entity → Domain 归属由节点 domain 属性承载：矩阵只允许 Domain-PART_OF→Domain，
+    // 为层级造边会违反合法性矩阵
   }
 
-  for (const [name] of domains) {
-    nodes.push({
-      id: domainIdOf(name),
-      type: NODE_TYPES.DOMAIN,
-      name,
-      domain: name,
+  for (const name of domains.keys()) {
+    addNode({ id: domainIdOf(name), type: NODE_TYPES.DOMAIN, name, domain: name, confidence: 1.0, origin: "rule" });
+  }
+
+  // ===== 概念节点（去重后统一落一次）=====
+  for (const concept of conceptByKey.values()) {
+    addNode({
+      id: conceptIdOf(concept.name),
+      type: NODE_TYPES.ENTITY,
+      name: concept.name,
+      domain: concept.domain,
       confidence: 1.0,
-      origin: "rule",
+      origin: "parse",
+      concept: true,
+      sourceType: concept.sourceType,
     });
-    // Domain → Entity 用 MENTIONS？矩阵允许 Domain-MENTIONS->Entity，但那是"文档提及"
-    // 语义。归属关系已由 Entity.domain 属性承载，域节点只作为分类面入口，不连边。
   }
 
-  // front-matter tags → Term（HAS_ALIAS）。tags: [A, B] 形式被 source-metadata 的
-  // 单行解析压成字符串，这里自行取原始 meta.tags 再拆
-  for (const doc of documents) {
-    const { meta } = parseFrontMatter(doc.content);
-    const tags = extractTags(meta);
-    const entityId = entityIdOf(doc.id);
-    for (const tag of tags.slice(0, TERM_MAX_PER_DOC)) {
-      const clean = asText(tag).trim().slice(0, 24);
-      if (!clean || clean === asText(doc.title)) continue;
-      nodes.push({
-        id: termIdOf(clean),
-        type: NODE_TYPES.TERM,
-        name: clean,
-        domain: asText(doc.category).split(":")[0] || "未分类",
-        confidence: 1.0,
-        origin: "parse",
-      });
+  // ===== 别名边：tags → Term（HAS_ALIAS），每篇最多 TERM_MAX_PER_DOC 个 =====
+  for (const item of prepared) {
+    for (const tag of item.tags.slice(0, TERM_MAX_PER_DOC)) {
+      addNode({ id: termIdOf(tag), type: NODE_TYPES.TERM, name: tag, domain: item.domain, confidence: 1.0, origin: "parse" });
       edges.push({
-        fromId: entityId,
-        toId: termIdOf(clean),
+        fromId: entityIdOf(item.doc.id),
+        toId: termIdOf(tag),
         relation: EDGE_TYPES.HAS_ALIAS,
         origin: "parse",
         confidence: 1.0,
-        sourcePath: doc.id,
+        sourcePath: item.doc.id,
         reason: "front-matter 标签",
       });
     }
   }
 
-  // 概念层（2026-12-26 升级）：从 Markdown 章节标题抽取概念实体，
-  // 让三态闸门能锚定对话问题里的「进程与线程」「银行家算法」这类术语，
-  // 而不只是整篇词条标题。同一概念跨文档 canonical 去重。
-  const conceptByName = new Map();
-  const pushConcept = (name, doc, sourceType) => {
-    const normalized = asText(name).trim();
-    if (!normalized) return;
-    const key = normalized.toLowerCase();
-    if (conceptByName.has(key)) return;
-    conceptByName.set(key, { name: normalized, domain: asText(doc.category).split(":")[0] || "未分类", sourceType });
-  };
+  // ===== 概念边：concept -PART_OF-> 所属词条；Document -MENTIONS-> concept =====
+  // 复用 prepared 的概念集合，与上面的 canonical 注册同源，不再二次推导
+  const titleKeys = new Set(prepared.map((item) => item.title.toLowerCase()));
+  for (const item of prepared) {
+    const docConcepts = new Set([item.title, ...item.headings, ...item.tags]);
+    for (const name of docConcepts) {
+      const key = name.toLowerCase();
+      const concept = conceptByKey.get(key);
+      if (!concept) continue;
+      const conceptId = conceptIdOf(concept.name);
 
-  for (const doc of documents) {
-    const { body } = parseFrontMatter(doc.content);
-    // 词条标题本身也是一个概念（对话里直接问"《数据结构期末复习要点》讲了什么"可锚定）
-    pushConcept(asText(doc.title), doc, "title");
-    // 章节标题概念（默认每篇文档最多 CONCEPT_MAX_PER_DOC 个）
-    for (const concept of extractConceptCandidates(body).slice(0, CONCEPT_MAX_PER_DOC)) {
-      pushConcept(concept, doc, "heading");
-    }
-    // front-matter tags 作为概念别名入口（如「数据库」「操作系统」「面试」可直接锚定）
-    const { meta } = parseFrontMatter(doc.content);
-    for (const tag of extractTags(meta)) {
-      const clean = asText(tag).trim().slice(0, 24);
-      if (clean && clean !== asText(doc.title)) pushConcept(clean, doc, "tag");
-    }
-  }
-
-  // 概念节点与边：concept → 所属词条 Entity（PART_OF）；Document → concept（MENTIONS 桥接，不入推理）
-  const conceptTitleSet = new Set(documents.map((doc) => asText(doc.title).trim().toLowerCase()));
-  for (const doc of documents) {
-    const { body, meta } = parseFrontMatter(doc.content);
-    const docEntity = entityIdOf(doc.id);
-    const docNode = docNodeIdOf(doc.id);
-    const docConcepts = new Set();
-    docConcepts.add(asText(doc.title).trim());
-    for (const concept of extractConceptCandidates(body).slice(0, CONCEPT_MAX_PER_DOC)) docConcepts.add(concept);
-    for (const tag of extractTags(meta)) {
-      const clean = asText(tag).trim().slice(0, 24);
-      if (clean && clean !== asText(doc.title)) docConcepts.add(clean);
-    }
-    for (const concept of docConcepts) {
-      const key = concept.toLowerCase();
-      const conceptNode = conceptByName.get(key);
-      if (!conceptNode) continue;
-      nodes.push({
-        id: conceptIdOf(conceptNode.name),
-        type: NODE_TYPES.ENTITY,
-        name: conceptNode.name,
-        domain: conceptNode.domain,
-        confidence: 1.0,
-        origin: "parse",
-        concept: true,
-        sourceType: conceptNode.sourceType,
-      });
-      // 概念 → 词条的归属边只给"它所在这篇文档的概念"挂一次：
-      // 章节概念必然属于当前词条；词条标题概念若已在另一篇文档作为标题概念挂过，则跳过避免环
-      if (conceptTitleSet.has(key) && key !== asText(doc.title).trim().toLowerCase()) continue;
+      // Document → concept 桥接：闸门圈文档正是沿这条边回查
       edges.push({
-        fromId: conceptIdOf(conceptNode.name),
-        toId: docEntity,
-        relation: EDGE_TYPES.PART_OF,
-        origin: "parse",
-        confidence: 1.0,
-        sourcePath: doc.id,
-        reason: conceptNode.sourceType === "title" ? "概念是词条标题" : "概念出自章节标题",
-      });
-      // Document → concept 桥接：闸门的 DESCRIBES 圈文档正是沿这条边回查
-      edges.push({
-        fromId: docNode,
-        toId: conceptIdOf(conceptNode.name),
+        fromId: docNodeIdOf(item.doc.id),
+        toId: conceptId,
         relation: EDGE_TYPES.MENTIONS,
         origin: "rule",
         confidence: 1.0,
-        sourcePath: doc.id,
+        sourcePath: item.doc.id,
         reason: "文档涵盖该概念",
+      });
+
+      // 词条标题型概念只挂到它自己那篇词条，避免跨文档造环；章节/标签概念挂当前词条
+      if (titleKeys.has(key) && key !== item.title.toLowerCase()) continue;
+      edges.push({
+        fromId: conceptId,
+        toId: entityIdOf(item.doc.id),
+        relation: EDGE_TYPES.PART_OF,
+        origin: "parse",
+        confidence: 1.0,
+        sourcePath: item.doc.id,
+        reason: concept.sourceType === "title" ? "概念是词条标题" : "概念出自章节标题",
       });
     }
   }
 
-  return { nodes, edges, domains: [...domains.keys()], conceptCount: conceptByName.size };
+  return {
+    nodes: [...nodeById.values()],
+    edges,
+    domains: [...domains.keys()],
+    conceptCount: conceptByKey.size,
+  };
 }
 
 function extractTags(meta) {
@@ -321,7 +316,7 @@ ${pairLines}
     return 0;
   }
   if (!result || result.isMock) return 0;
-  const items = parseJsonArray(result.content);
+  const items = parseJsonArrayFromText(result.content);
   if (!Array.isArray(items)) return 0;
 
   const titleByDoc = new Map(documents.map((doc) => [asText(doc.title), doc.id]));
@@ -354,18 +349,6 @@ function titleOverlap(a, b) {
   const setB = new Set(asText(b).match(/[\u4e00-\u9fff]{2,}|[a-zA-Z][a-zA-Z0-9]+/gi) || []);
   for (const term of setA) if (term.length >= 2 && setB.has(term)) return true;
   return false;
-}
-
-function parseJsonArray(text) {
-  const start = asText(text).indexOf("[");
-  const end = asText(text).lastIndexOf("]");
-  if (start === -1 || end === -1 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(asText(text).slice(start, end + 1));
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 class GraphBuilder {

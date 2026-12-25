@@ -1,16 +1,14 @@
 <script setup>
-import { computed, ref } from 'vue';
-import { useRouter } from 'vue-router';
+/**
+ * 知识图谱页：三态检索呈现 + 图谱浏览 + 管理员治理入口。
+ * 状态与交互见 composables/useKnowledgeGraph.js，布局见 utils/graphLayout.js，
+ * 关系/类型展示映射见 utils/graphMeta.js。
+ */
 import MobileMenuButton from '../components/layout/MobileMenuButton.vue';
-import { useAuthStore } from '../stores/auth.store.js';
-import { useToastStore } from '../stores/toast.store.js';
-import {
-  getGraphOverview,
-  anchorGraphQuery,
-  exploreGraphNode,
-  rebuildGraph,
-  resolveGraphDraft,
-} from '../api/graph.js';
+import GraphCanvas from '../components/graph/GraphCanvas.vue';
+import GraphDraftQueue from '../components/graph/GraphDraftQueue.vue';
+import { useKnowledgeGraph } from '../composables/useKnowledgeGraph.js';
+import { relationMeta, typeMeta } from '../utils/graphMeta.js';
 import {
   Network,
   RefreshCw,
@@ -19,228 +17,34 @@ import {
   Workflow,
   CircleDot,
   Boxes,
-  Share2,
-  GitBranch,
   ExternalLink,
   AlertTriangle,
   HelpCircle,
 } from 'lucide-vue-next';
 
-const router = useRouter();
-const authStore = useAuthStore();
-const toast = useToastStore();
-
-// ===== 状态 =====
-const loading = ref(false);
-const loadError = ref('');
-const overview = ref(null);
-const isAdmin = computed(() => Boolean(authStore.isAdmin));
-
-// 检索三态
-const searchQuery = ref('');
-const searching = ref(false);
-const searchResult = ref(null); // { state, anchor?, candidates?, nodes?, message? }
-
-// 选中节点详情
-const selectedNode = ref(null);
-const selectedDetail = ref(null);
-const detailLoading = ref(false);
-
-// 管理员操作
-const rebuilding = ref(false);
-const resolvingDraft = ref('');
-
-// ===== 关系类型展示 =====
-const RELATION_LABELS = {
-  PART_OF: { label: '属于', color: '#6366f1' },
-  DEPENDS_ON: { label: '依赖', color: '#0ea5e9' },
-  CALL: { label: '调用', color: '#14b8a6' },
-  PRECEDES: { label: '先后', color: '#f59e0b' },
-  HAS_ALIAS: { label: '别名', color: '#8b5cf6' },
-  DIFFERS_FROM: { label: '易混', color: '#ef4444' },
-  RATIONAL_FOR: { label: '依据', color: '#10b981' },
-  MENTIONS: { label: '提及', color: '#94a3b8' },
-};
-const relationMeta = (relation) => RELATION_LABELS[relation] || { label: relation, color: '#94a3b8' };
-
-const TYPE_META = {
-  Domain: { label: '域', color: '#7c3aed', icon: Boxes },
-  Entity: { label: '词条', color: '#0ea5e9', icon: CircleDot },
-  Term: { label: '别名', color: '#a855f7', icon: Share2 },
-  Document: { label: '文档', color: '#64748b', icon: GitBranch },
-};
-const typeMeta = (type) => TYPE_META[type] || TYPE_META.Entity;
-
-// ===== 加载概览 =====
-const loadOverview = async () => {
-  loading.value = true;
-  loadError.value = '';
-  try {
-    const result = await getGraphOverview();
-    if (!result?.success) throw new Error(result?.message || '加载图谱失败');
-    overview.value = result.data;
-  } catch (error) {
-    loadError.value = error.message || '加载图谱失败';
-    toast.error(loadError.value);
-  } finally {
-    loading.value = false;
-  }
-};
-loadOverview();
-
-// ===== 三态检索 =====
-const runSearch = async () => {
-  const query = searchQuery.value.trim();
-  if (!query || searching.value) return;
-  searching.value = true;
-  selectedNode.value = null;
-  selectedDetail.value = null;
-  try {
-    const result = await anchorGraphQuery(query);
-    if (!result?.success) throw new Error(result?.message || '检索失败');
-    searchResult.value = result.data;
-  } catch (error) {
-    toast.error(error.message || '检索失败');
-  } finally {
-    searching.value = false;
-  }
-};
-
-const pickCandidate = async (candidate) => {
-  searchQuery.value = candidate.name;
-  searching.value = true;
-  try {
-    const result = await exploreGraphNode(candidate.id, { maxHops: 2, query: candidate.name });
-    if (!result?.success) throw new Error(result?.message || '探索失败');
-    searchResult.value = { state: 'found', query: candidate.name, anchor: candidate, ...result.data };
-  } catch (error) {
-    toast.error(error.message || '探索失败');
-  } finally {
-    searching.value = false;
-  }
-};
-
-// ===== 图谱视图布局：力导向的确定性近似（按域聚簇 + 环形布点，无随机抖动可复现）=====
-const graphView = computed(() => {
-  if (!searchResult.value || searchResult.value.state !== 'found') return null;
-  const anchorNode = searchResult.value.anchor;
-  const related = searchResult.value.nodes || [];
-  const nodeById = new Map();
-  const viewNodes = [];
-
-  const pushNode = (node, ring) => {
-    if (!node || nodeById.has(node.id)) return;
-    nodeById.set(node.id, viewNodes.length);
-    viewNodes.push({ ...node, ring });
-  };
-  pushNode(anchorNode, 0);
-  related.forEach((item) => {
-    pushNode({ id: item.node?.id || item.id, name: item.node?.name || item.name, type: item.node?.type || item.type, domain: item.node?.domain || item.domain, score: item.score }, 1);
-  });
-
-  // 环形布局：中心锚点 + 三圈内环（1 跳强边）+ 外环
-  const RINGS = [0, 110, 200, 280];
-  const positioned = viewNodes.map((node) => {
-    if (node.ring === 0) return { ...node, x: 240, y: 210 };
-    const sameRing = viewNodes.filter((n) => n.ring === node.ring);
-    const ringIndex = sameRing.findIndex((n) => n.id === node.id);
-    const angle = (2 * Math.PI * ringIndex) / Math.max(sameRing.length, 1) + node.ring * 0.7;
-    const radius = RINGS[Math.min(node.ring, RINGS.length - 1)];
-    return { ...node, x: 240 + radius * Math.cos(angle), y: 210 + radius * 0.72 * Math.sin(angle) };
-  });
-
-  // 边：path 推导（相邻两跳连线），同一父节点只画一条
-  const viewEdges = [];
-  const drawnPairs = new Set();
-  for (const item of related) {
-    const path = item.path || [];
-    const targetId = item.node?.id || item.id;
-    if (path.length >= 1) {
-      const first = path[0];
-      // 首段端点：direction=out 时 from 是锚点；in 时 to 是锚点
-      const midName = first.direction === 'out' ? first.toName : first.fromName;
-      const midNode = viewNodes.find((n) => n.name === midName && n.id !== targetId);
-      if (midNode) {
-        const key = `${anchorNode.id}>${midNode.id}`;
-        if (!drawnPairs.has(key)) {
-          drawnPairs.add(key);
-          viewEdges.push({ from: anchorNode.id, to: midNode.id, relation: first.relation, reason: first.reason, weight: first.weight });
-        }
-        if (path.length >= 2) {
-          const second = path[1];
-          const key2 = `${midNode.id}>${targetId}`;
-          if (!drawnPairs.has(key2)) {
-            drawnPairs.add(key2);
-            viewEdges.push({ from: midNode.id, to: targetId, relation: second.relation, reason: second.reason, weight: second.weight });
-          }
-        }
-      } else {
-        // 中转节点不在视图（如被 relScore 过滤）时直接连锚点，保底不断图
-        const key = `${anchorNode.id}>${targetId}`;
-        if (!drawnPairs.has(key)) {
-          drawnPairs.add(key);
-          viewEdges.push({ from: anchorNode.id, to: targetId, relation: path[0].relation, reason: path[0].reason, weight: path[0].weight });
-        }
-      }
-    }
-  }
-
-  return { nodes: positioned, edges: viewEdges };
-});
-
-const nodeColor = (node) => typeMeta(node.type).color;
-
-// ===== 点击节点：详情 + 邻域展开 =====
-const selectNode = async (node) => {
-  selectedNode.value = node;
-  detailLoading.value = true;
-  selectedDetail.value = null;
-  try {
-    const result = await exploreGraphNode(node.id, { maxHops: 1, query: node.name });
-    if (result?.success) selectedDetail.value = result.data;
-  } catch {
-    selectedDetail.value = null;
-  } finally {
-    detailLoading.value = false;
-  }
-};
-
-const openInWiki = (node) => {
-  if (node.docId) router.push(`/wiki/${node.docId}`);
-  else if (node.domain) router.push({ path: '/wiki', query: { q: node.name } });
-};
-
-// ===== 管理员：重建 / 草稿审批 =====
-const handleRebuild = async () => {
-  if (rebuilding.value) return;
-  rebuilding.value = true;
-  try {
-    const result = await rebuildGraph({});
-    toast.success(result?.message || '知识图谱重建完成');
-    await loadOverview();
-  } catch (error) {
-    toast.error(error.message || '重建失败');
-  } finally {
-    rebuilding.value = false;
-  }
-};
-
-const handleResolveDraft = async (draft, approve) => {
-  if (resolvingDraft.value) return;
-  resolvingDraft.value = draft.id;
-  try {
-    const result = await resolveGraphDraft(draft.id, { approve });
-    toast.success(result?.message || (approve ? '已晋升' : '已驳回'));
-    await loadOverview();
-  } catch (error) {
-    toast.error(error.message || '操作失败');
-  } finally {
-    resolvingDraft.value = '';
-  }
-};
-
-// 概览统计
-const stats = computed(() => overview.value?.meta || {});
+const {
+  loading,
+  loadError,
+  overview,
+  isAdmin,
+  stats,
+  searchQuery,
+  searching,
+  searchResult,
+  graphView,
+  selectedNode,
+  selectedDetail,
+  detailLoading,
+  rebuilding,
+  resolvingDraft,
+  loadOverview,
+  runSearch,
+  pickCandidate,
+  selectNode,
+  openInWiki,
+  handleRebuild,
+  handleResolveDraft,
+} = useKnowledgeGraph();
 </script>
 
 <template>
@@ -289,7 +93,7 @@ const stats = computed(() => overview.value?.meta || {});
       </div>
     </div>
 
-    <!-- 加载/错误态 -->
+    <!-- 加载 / 错误态 -->
     <div v-if="loading" class="flex-1 flex items-center justify-center text-slate-500 dark:text-gray-400">
       <RefreshCw class="animate-spin mr-2" :size="16" />
       加载图谱中...
@@ -326,9 +130,8 @@ const stats = computed(() => overview.value?.meta || {});
         </button>
       </div>
 
-      <!-- 三态结果区 -->
       <div class="flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto">
-        <!-- not_found：诚实拒答（方案红线：不给向量硬答兜底） -->
+        <!-- not_found：诚实拒答，不给向量硬答兜底 -->
         <div
           v-if="searchResult?.state === 'not_found'"
           class="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-900/15 px-4 py-3 flex items-start gap-3"
@@ -340,7 +143,7 @@ const stats = computed(() => overview.value?.meta || {});
           </div>
         </div>
 
-        <!-- ambiguous：候选消歧卡片 -->
+        <!-- ambiguous：候选消歧，不硬猜 -->
         <div
           v-else-if="searchResult?.state === 'ambiguous'"
           class="rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800/80 px-4 py-3"
@@ -362,64 +165,16 @@ const stats = computed(() => overview.value?.meta || {});
           </div>
         </div>
 
-        <!-- found：图谱视图 + 推理路径 -->
-        <div v-else-if="searchResult?.state === 'found' && graphView" class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <!-- SVG 图谱视图 -->
-          <div class="lg:col-span-2 rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 overflow-hidden">
-            <div class="px-4 py-2.5 border-b border-slate-100 dark:border-gray-700 flex items-center justify-between">
-              <p class="text-xs font-bold text-slate-600 dark:text-gray-300 inline-flex items-center gap-1.5">
-                <Network :size="13" />
-                关系图 · 锚点「{{ searchResult.anchor.name }}」
-              </p>
-              <p class="text-[10px] text-slate-400">点击节点查看邻域</p>
-            </div>
-            <svg viewBox="0 0 480 420" class="w-full" role="img" aria-label="知识图谱关系图">
-              <!-- 边 -->
-              <g v-for="edge in graphView.edges" :key="`${edge.from}-${edge.to}-${edge.relation}`">
-                <line
-                  :x1="graphView.nodes.find(n => n.id === edge.from)?.x"
-                  :y1="graphView.nodes.find(n => n.id === edge.from)?.y"
-                  :x2="graphView.nodes.find(n => n.id === edge.to)?.x"
-                  :y2="graphView.nodes.find(n => n.id === edge.to)?.y"
-                  :stroke="relationMeta(edge.relation).color"
-                  stroke-width="1.5"
-                  stroke-opacity="0.55"
-                />
-                <text
-                  :x="((graphView.nodes.find(n => n.id === edge.from)?.x || 0) + (graphView.nodes.find(n => n.id === edge.to)?.x || 0)) / 2"
-                  :y="((graphView.nodes.find(n => n.id === edge.from)?.y || 0) + (graphView.nodes.find(n => n.id === edge.to)?.y || 0)) / 2 - 4"
-                  text-anchor="middle"
-                  class="fill-slate-400 dark:fill-gray-500"
-                  style="font-size: 9px"
-                >{{ relationMeta(edge.relation).label }}</text>
-              </g>
-              <!-- 节点 -->
-              <g
-                v-for="node in graphView.nodes"
-                :key="node.id"
-                class="cursor-pointer"
-                @click="selectNode(node)"
-              >
-                <circle
-                  :cx="node.x"
-                  :cy="node.y"
-                  :r="node.id === searchResult.anchor.id ? 22 : 16"
-                  :fill="nodeColor(node)"
-                  :fill-opacity="node.id === searchResult.anchor.id ? 0.95 : 0.82"
-                  class="transition-all"
-                />
-                <text
-                  :x="node.x"
-                  :y="node.y + (node.id === searchResult.anchor.id ? 36 : 30)"
-                  text-anchor="middle"
-                  class="fill-slate-700 dark:fill-gray-200"
-                  style="font-size: 11px; font-weight: 600"
-                >{{ node.name.length > 8 ? node.name.slice(0, 8) + '…' : node.name }}</text>
-              </g>
-            </svg>
-          </div>
+        <!-- found：关系图 + 锚点信息 + 邻域 -->
+        <div v-else-if="graphView" class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <GraphCanvas
+            class="lg:col-span-2"
+            :view="graphView"
+            :anchor-id="searchResult.anchor.id"
+            :anchor-name="searchResult.anchor.name"
+            @select="selectNode"
+          />
 
-          <!-- 右栏：锚点信息 + 推理路径 + 节点详情 -->
           <div class="space-y-3">
             <div class="rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-3">
               <p class="text-xs font-bold text-slate-600 dark:text-gray-300 mb-2 inline-flex items-center gap-1.5">
@@ -441,7 +196,6 @@ const stats = computed(() => overview.value?.meta || {});
               </button>
             </div>
 
-            <!-- 选中节点邻域 -->
             <div v-if="selectedNode" class="rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-3">
               <p class="text-xs font-bold text-slate-600 dark:text-gray-300 mb-2">
                 「{{ selectedNode.name }}」的一跳邻域
@@ -465,7 +219,6 @@ const stats = computed(() => overview.value?.meta || {});
               <p v-else class="text-[11px] text-slate-400">暂无更多关联</p>
             </div>
 
-            <!-- 关系列例 -->
             <div class="rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-3">
               <p class="text-xs font-bold text-slate-600 dark:text-gray-300 mb-2">受控关系（{{ graphView.edges.length }} 条）</p>
               <div class="flex flex-wrap gap-1.5">
@@ -481,7 +234,7 @@ const stats = computed(() => overview.value?.meta || {});
           </div>
         </div>
 
-        <!-- 默认态：概览统计 + 域入口 -->
+        <!-- 默认态：统计 + 按域浏览 -->
         <div v-else>
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
             <div class="rounded-xl border border-slate-200 dark:border-gray-700 bg-white dark:bg-gray-800/60 p-3">
@@ -502,7 +255,6 @@ const stats = computed(() => overview.value?.meta || {});
             </div>
           </div>
 
-          <!-- 按域浏览实体 -->
           <div
             v-for="domain in overview.domains"
             :key="domain.id"
@@ -532,45 +284,12 @@ const stats = computed(() => overview.value?.meta || {});
           </p>
         </div>
 
-        <!-- 管理员：语义草稿审批队列 -->
-        <div v-if="isAdmin && overview.drafts?.length" class="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-900/10 overflow-hidden">
-          <div class="px-4 py-2.5 border-b border-amber-200 dark:border-amber-800 flex items-center gap-2">
-            <ShieldCheck :size="14" class="text-amber-600" />
-            <p class="text-sm font-bold text-amber-700 dark:text-amber-300">LLM 语义草稿（{{ overview.drafts.length }}）— 人工门禁</p>
-            <span class="text-[10px] text-amber-600/70">批准后晋升为正式关系；驳回即丢弃</span>
-          </div>
-          <div class="divide-y divide-amber-100 dark:divide-amber-900/30">
-            <div v-for="draft in overview.drafts" :key="draft.id" class="px-4 py-2.5 flex items-center justify-between gap-3">
-              <div class="min-w-0">
-                <p class="text-xs text-slate-700 dark:text-gray-200 truncate">
-                  <span class="font-bold">{{ draft.fromName || draft.fromId }}</span>
-                  <span
-                    class="mx-1.5 text-[10px] px-1.5 py-0.5 rounded"
-                    :style="{ background: relationMeta(draft.relation).color + '22', color: relationMeta(draft.relation).color }"
-                  >{{ relationMeta(draft.relation).label }}</span>
-                  <span class="font-bold">{{ draft.toName || draft.toId }}</span>
-                </p>
-                <p class="mt-0.5 text-[10px] text-slate-500 dark:text-gray-400 truncate">
-                  {{ draft.reason || '（无理由）' }} · 置信 {{ draft.confidence }}
-                </p>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  :disabled="resolvingDraft === draft.id"
-                  @click="handleResolveDraft(draft, true)"
-                  class="h-7 px-2.5 rounded-md text-[11px] font-bold bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 transition-colors"
-                >晋升</button>
-                <button
-                  type="button"
-                  :disabled="resolvingDraft === draft.id"
-                  @click="handleResolveDraft(draft, false)"
-                  class="h-7 px-2.5 rounded-md text-[11px] border border-slate-200 dark:border-gray-600 text-slate-500 dark:text-gray-400 hover:bg-slate-100 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
-                >驳回</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <GraphDraftQueue
+          v-if="isAdmin && overview.drafts?.length"
+          :drafts="overview.drafts"
+          :resolving-id="resolvingDraft"
+          @resolve="handleResolveDraft"
+        />
       </div>
     </template>
   </div>

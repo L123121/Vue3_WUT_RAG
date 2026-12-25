@@ -1,6 +1,7 @@
 'use strict';
 
 const { redis: store } = require('../memory/memory-store.service');
+const { parseStoredJson: parse } = require('../../utils/json-parse');
 
 const EVALUATION_KEY = 'quality_governance:evaluations';
 const EVALUATION_PAYLOAD_KEY = 'quality_governance:eval_payloads';
@@ -18,11 +19,6 @@ const topics = [
 ];
 const uncertaintyTerms = ['不确定', '无法确认', '可能', '以官网', '以通知', '建议咨询', '暂无资料', '没有检索到'];
 
-const parse = (value) => {
-  if (!value) return null;
-  if (typeof value === 'object') return value;
-  try { return JSON.parse(value); } catch { return null; }
-};
 const trim = (value, limit = 260) => {
   const text = String(value || '').trim();
   return text.length > limit ? `${text.slice(0, limit)}...` : text;

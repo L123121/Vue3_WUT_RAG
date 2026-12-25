@@ -15,6 +15,7 @@
 
 const { EDGE_DEFAULT_WEIGHT, assertEdgeLegal, NODE_TYPES, DRAFT_CONFIDENCE } = require("./graph-schema.service");
 const { logEvent } = require("../observability/observability.service");
+const { parseStoredJson: parse } = require("../../utils/json-parse");
 
 // 惰性取全局 KV store：graph 模块会被不拉起可观测链路的测试直接 require，
 // 不能在模块加载期 require memory-store
@@ -30,15 +31,6 @@ const ADJ_OUT_KEY = "kg:adj:out";
 const ADJ_IN_KEY = "kg:adj:in";
 const DRAFT_KEY = "kg:drafts";
 const META_KEY = "kg:meta";
-
-const parse = (value) => {
-  if (value && typeof value === "object") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-};
 
 const edgeIdOf = (fromId, relation, toId) => `${fromId}>${relation}>${toId}`;
 

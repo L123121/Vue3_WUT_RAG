@@ -5,7 +5,7 @@ vi.mock('../src/services/observability/observability.service', () => ({ logEvent
 vi.mock('../../config', () => ({ graph: { enabled: true, semanticDraftEnabled: true } }), { virtual: true });
 
 import { GraphStore } from '../src/services/graph/graph-store.service';
-import { GraphBuilder, entityIdOf, docNodeIdOf } from '../src/services/graph/graph-builder.service';
+import { GraphBuilder, extractDeterministic, entityIdOf, docNodeIdOf } from '../src/services/graph/graph-builder.service';
 import { EDGE_TYPES } from '../src/services/graph/graph-schema.service';
 
 function createHashStore() {
@@ -84,6 +84,40 @@ describe('GraphBuilder 确定性建图', () => {
     // front-matter tags 生成 Term 别名边
     const termNode = await store.hget('kg:nodes', 'term:DSA');
     expect(JSON.parse(termNode)).toMatchObject({ type: 'Term', name: 'DSA' });
+  });
+
+  it('节点与边均唯一：概念跨文档共享不重复 push（单轮解析不变量）', () => {
+    // 同一概念出现在两篇文档：canonical 去重后只应有一个概念节点
+    const shared = [
+      doc('doc_s1', '课程甲', '课程资料:甲', '# 课程甲\n\n## 进程与线程\n\n甲的内容'),
+      doc('doc_s2', '课程乙', '课程资料:乙', '# 课程乙\n\n## 进程与线程\n\n乙的内容'),
+    ];
+    const { nodes, edges, conceptCount } = extractDeterministic(shared, {});
+    const nodeIds = nodes.map((node) => node.id);
+    expect(new Set(nodeIds).size).toBe(nodeIds.length);
+    const edgeKeys = edges.map((edge) => `${edge.fromId}>${edge.relation}>${edge.toId}`);
+    expect(new Set(edgeKeys).size).toBe(edgeKeys.length);
+    // 「进程与线程」两篇都出现，但只算一个概念
+    expect(conceptCount).toBe(3); // 课程甲 / 课程乙 / 进程与线程
+    expect(nodes.filter((node) => node.name === '进程与线程')).toHaveLength(1);
+  });
+
+  it('每篇文档正文只解析一次（避免大正文重复解析开销）', () => {
+    const bigContent = `# 大文档\n\n${'## 章节标题\n\n正文内容。'.repeat(400)}`;
+    const spyDoc = {
+      id: 'doc_big',
+      title: '大文档',
+      category: '课程资料:大',
+      get content() {
+        contentReads += 1;
+        return bigContent;
+      },
+      contentLength: bigContent.length,
+    };
+    let contentReads = 0;
+    extractDeterministic([spyDoc], {});
+    // 单轮解析：正文 getter 只应被读一次（此前四轮推导会读 4 次）
+    expect(contentReads).toBe(1);
   });
 
   it('isMock 时跳过语义草稿层，零 LLM 草稿', async () => {

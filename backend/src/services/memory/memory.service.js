@@ -7,6 +7,7 @@ const costBudget = require('../llm/cost-budget.service');
 const { LongTermMemory, MEMORY_TYPES } = require('./long-term-memory');
 const { UserProfile } = require('./user-profile');
 const { parseRedisList } = require('./helpers');
+const { parseJsonArrayFromText: parseJsonArray } = require('../../utils/json-parse');
 const config = require('../../config');
 const { logEvent } = require('../observability/observability.service');
 
@@ -24,23 +25,6 @@ const { logEvent } = require('../observability/observability.service');
  */
 
 const MAX_LONG_TERM_CHARS = 3000;
-
-/**
- * 从 LLM 输出中防御性解析 JSON 数组（允许模型在数组前后包裹多余文字）
- * @returns {Array|null} 解析成功返回数组，失败返回 null
- */
-function parseJsonArray(text) {
-  if (!text) return null;
-  const start = text.indexOf('[');
-  const end = text.lastIndexOf(']');
-  if (start === -1 || end === -1 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(text.slice(start, end + 1));
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 class MemoryService {
   constructor() {

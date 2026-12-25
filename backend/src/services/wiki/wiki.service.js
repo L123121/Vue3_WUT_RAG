@@ -23,6 +23,7 @@ const { DocumentService } = require('../knowledge/document.service');
 const { logEvent } = require('../observability/observability.service');
 const config = require('../../config');
 const { parseFrontMatter, documentSourceMetadata } = require('../../utils/source-metadata');
+const { parseStoredJson: parse, parseJsonArrayFromText: parseJsonArray } = require('../../utils/json-parse');
 
 // ai.service 惰性加载：它会一并拉起指标/OTel 等整条可观测性依赖链，
 // 而 Wiki 绝大多数读路径（getEntry/listEntries/searchPublished）
@@ -43,15 +44,6 @@ const SIMULATED_RE = /模拟数据|演示用/;
 const DOC_ID_RE = /^doc_[0-9a-zA-Z_-]{6,}$/;
 const MAX_SLUG_LENGTH = 60;
 const EXCERPT_RADIUS = 60;
-
-const parse = (value) => {
-  if (value && typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-};
 
 const asText = (value) => String(value ?? '');
 
@@ -91,22 +83,6 @@ function slugify(title) {
 function gradeConfidence({ simulated, sourceLabel }) {
   if (simulated) return 0.1;
   return sourceLabel ? 0.8 : 0.5;
-}
-
-/**
- * 从 LLM 输出中防御性解析 JSON 数组（允许模型在数组前后包裹多余文字）
- */
-function parseJsonArray(text) {
-  if (!text) return null;
-  const start = text.indexOf('[');
-  const end = text.lastIndexOf(']');
-  if (start === -1 || end === -1 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(text.slice(start, end + 1));
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 const CANDIDATE_EXCERPT_LENGTH = 80;
