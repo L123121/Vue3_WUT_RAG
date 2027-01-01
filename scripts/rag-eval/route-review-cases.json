@@ -1,0 +1,198 @@
+[
+  {
+    "id": "G01",
+    "message": "进程与线程有什么区别？",
+    "expectedRoute": "graph",
+    "confidence": "high",
+    "reason": "明确概念导航；不保证图中存在差异语义边"
+  },
+  {
+    "id": "G02",
+    "message": "死锁为什么与进程和线程有关？",
+    "expectedRoute": "graph",
+    "confidence": "high",
+    "reason": "沿概念关系追问原因；未命中回退检索"
+  },
+  {
+    "id": "G03",
+    "message": "数据结构课程包含哪些内容，章节之间怎么衔接？",
+    "expectedRoute": "graph",
+    "confidence": "high",
+    "reason": "章节分类与导航"
+  },
+  {
+    "id": "G04",
+    "message": "软件工程培养方案里各门先修课怎么形成学习路径？",
+    "expectedRoute": "graph",
+    "confidence": "medium",
+    "reason": "培养方案章节导航；当前语义边可能不足"
+  },
+  {
+    "id": "G05",
+    "message": "进程、线程、协程三者是什么关系？",
+    "expectedRoute": "graph",
+    "confidence": "high",
+    "reason": "多概念导航；不保证完整关系推理"
+  },
+  {
+    "id": "G06",
+    "message": "红黑树和 AVL 树有什么本质区别？",
+    "expectedRoute": "graph",
+    "confidence": "high",
+    "reason": "明确概念导航；不保证差异边存在"
+  },
+  {
+    "id": "G07",
+    "message": "数据库事务 ACID 四个特性之间有什么联系？",
+    "expectedRoute": "graph",
+    "confidence": "high",
+    "reason": "概念关系导航；未命中回退检索"
+  },
+  {
+    "id": "G08",
+    "message": "从课程依赖看，学完数据结构后适合继续学什么？",
+    "expectedRoute": "graph",
+    "confidence": "medium",
+    "reason": "课程章节导航；未命中回退检索"
+  },
+  {
+    "id": "G09",
+    "message": "死锁的必要条件分别对应哪些操作系统现象？",
+    "expectedRoute": "graph",
+    "confidence": "medium",
+    "reason": "概念到文档导航；未命中回退检索"
+  },
+  {
+    "id": "G10",
+    "message": "武汉理工大学软件工程专业的培养目标与毕业要求如何关联？",
+    "expectedRoute": "graph",
+    "confidence": "medium",
+    "reason": "校园文档概念导航；未命中回退检索"
+  },
+  {
+    "id": "R01",
+    "message": "图书馆几点关门，通知里怎么写的？",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "普通校园事实，应优先图谱导航，未命中回退检索"
+  },
+  {
+    "id": "R02",
+    "message": "奖学金申请通知的原文怎么规定的？",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "明确要求原文"
+  },
+  {
+    "id": "R03",
+    "message": "学生手册第几页写了宿舍用电规定？",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "页码精确检索"
+  },
+  {
+    "id": "R04",
+    "message": "请根据知识库文档回答：软件工程基础客观题里有哪些关于死锁的题目？",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "明确依据文档正文检索"
+  },
+  {
+    "id": "R05",
+    "message": "转专业申请需要提交哪些材料，通知里如何表述？",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "原文条款与材料清单"
+  },
+  {
+    "id": "R06",
+    "message": "2025 年东南大学大学生手册的完整目录是什么？",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "完整文档结构"
+  },
+  {
+    "id": "R07",
+    "message": "请提供操作系统期末复习笔记里关于进程调度的全部原文",
+    "expectedRoute": "rag",
+    "confidence": "high",
+    "reason": "指定文档全部原文"
+  },
+  {
+    "id": "A01",
+    "message": "帮我制定一份期末复习计划",
+    "expectedRoute": "agent",
+    "confidence": "high",
+    "reason": "生成计划，不是知识关系问答"
+  },
+  {
+    "id": "A02",
+    "message": "帮我规划考研时间线",
+    "expectedRoute": "agent",
+    "confidence": "high",
+    "reason": "规划任务"
+  },
+  {
+    "id": "A03",
+    "message": "对比专硕和学硕，结合我的偏好给出建议",
+    "expectedRoute": "agent",
+    "confidence": "medium",
+    "reason": "需要个人记忆工具补充信息"
+  },
+  {
+    "id": "A04",
+    "message": "查一下奖学金申请流程，再帮我列出材料清单并安排时间",
+    "expectedRoute": "agent",
+    "confidence": "high",
+    "reason": "检索后还要执行清单与安排"
+  },
+  {
+    "id": "A05",
+    "message": "先查图书馆开放时间，再帮我算每天可以学习多久",
+    "expectedRoute": "agent",
+    "confidence": "medium",
+    "reason": "检索加运算组合"
+  },
+  {
+    "id": "A06",
+    "message": "把我的偏好和上次讨论的复习内容结合起来，重新安排计划",
+    "expectedRoute": "agent",
+    "confidence": "high",
+    "reason": "个人记忆加规划"
+  },
+  {
+    "id": "C01",
+    "message": "你好",
+    "expectedRoute": "chat",
+    "confidence": "high",
+    "reason": "寒暄"
+  },
+  {
+    "id": "C02",
+    "message": "帮我写一首关于春天的诗",
+    "expectedRoute": "chat",
+    "confidence": "high",
+    "reason": "写作"
+  },
+  {
+    "id": "C03",
+    "message": "今天天气怎么样",
+    "expectedRoute": "chat",
+    "confidence": "high",
+    "reason": "通用实时信息"
+  },
+  {
+    "id": "C04",
+    "message": "什么是闭包",
+    "expectedRoute": "chat",
+    "confidence": "medium",
+    "reason": "通用编程知识，不要求本地资料"
+  },
+  {
+    "id": "C05",
+    "message": "帮我算一下 128 乘以 46",
+    "expectedRoute": "chat",
+    "confidence": "high",
+    "reason": "简单计算由聊天模型完成"
+  }
+]

@@ -89,7 +89,7 @@ vim deploy/.env.production
 
 服务启动时会自动执行 `backend/src/db/migrations/` 中的 SQLite 迁移。若迁移失败，后端不会进入正常服务状态；升级前应备份 `backend-data` volume。后台审计、Wiki 互链、上传清理和隐私留存任务写入同一 SQLite Job 表，管理员可通过 `/api/metrics/jobs` 查询失败任务并调用重试接口。
 
-Compose 会同时启动 `backend`、`worker`、`redis`、`mysql`：API 容器只处理 HTTP/SSE，Worker 容器执行 Job 和调度清理任务。Redis 用于跨实例任务通知和短租约，Job 的事实来源是 MySQL；若本地直接运行且未设置 `REDIS_URL`，通知退回本进程。
+Compose 会同时启动 `backend`、`worker`、`redis`、`mysql`：API 容器只处理 HTTP/SSE，Worker 容器执行 Job 和调度清理任务。两者必须使用同一镜像版本；CI/CD 会同时拉取、启动和回滚 `backend` 与 `worker`，避免新 API 搭配旧 Worker。Redis 用于跨实例任务通知和短租约，Job 的事实来源是 MySQL；若本地直接运行且未设置 `REDIS_URL`，通知退回本进程。
 
 扩容到多个 `backend` 实例前需注意各项状态的作用域：
 - **请求限流**（聊天 / 上传 / 登录 / 注册）：配置 `REDIS_URL` 后计数存于 Redis，多实例共享同一额度；Redis 故障时各实例退回本地内存计数（每实例各自限流，不会放开也不会误拦）。

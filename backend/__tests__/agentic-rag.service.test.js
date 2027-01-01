@@ -44,6 +44,28 @@ function createAiService(rewrite = null) {
 }
 
 describe('AgenticRagService', () => {
+  it('透传 JEV graph 路由到首轮检索', async () => {
+    const ragService = createRagService([{
+      context: '图谱证据', sources: [{ docId: 'doc-1', title: '图谱文档' }],
+    }]);
+    const service = new AgenticRagService({ aiService: createAiService(), ragService, enabled: true, maxRounds: 1 });
+    const options = {
+      traceId: 'trace-graph',
+      route: 'graph',
+      graphGate: true,
+      graphRoute: { provider: 'jev', intent: 'graph_query', confidence: 0.92 },
+    };
+
+    await collect(service.chatStream('进程与线程', [], options));
+
+    expect(ragService.localSearchChat).toHaveBeenCalledWith('进程与线程', [], expect.objectContaining({
+      retrieveOnly: true,
+      route: 'graph',
+      graphGate: true,
+      graphRoute: options.graphRoute,
+    }));
+  });
+
   it('首轮证据充分时直接生成回答，不调用查询改写', async () => {
     const ragService = createRagService([{
       context: '图书馆开放时间为测试内容',

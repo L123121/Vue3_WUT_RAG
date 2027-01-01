@@ -12,12 +12,13 @@ const { isAllowedRoute, ALLOWED_ROUTES, ROUTE_NAMES } = require('./route-registr
 
 const ROUTE_DEFINITIONS = Object.freeze({
   chat: '普通对话、写作、翻译或不需要校园资料的通用问题',
-  rag: '需要武汉理工校园知识、课程资料、文档或知识库证据的问题',
-  agent: '需要多步规划、综合比较或工具协作的复杂任务',
+  graph: '校园/课程概念导航，包括词条、章节、别名，以及概念之间的区别、联系、依赖、分类或关系；未命中自动回退全文检索',
+  rag: '需要正文事实、原文引用、精确措辞、页码、表格、完整段落，或需要多个文档联合证据的问题；直接全文检索，不允许被图谱结果短路',
+  agent: '仅用于需要已注册只读工具补充信息的多轮问答，例如知识库检索或个人记忆召回；问题复杂、涉及多个知识点或需要规划，本身不构成选择理由',
 });
 
 // 路由问题指令：单选，要求只判断不解释（与旧 System One choice 协议一致）
-const ROUTE_INSTRUCTIONS = '选择最适合处理这条用户消息的单一业务链路。只根据输入状态判断，不要生成解释。';
+const ROUTE_INSTRUCTIONS = '选择最适合处理这条用户消息的单一业务链路。校园/课程的概念、章节、别名及概念关系导航选择 graph；需要正文事实、原文、精确措辞、页码、表格、完整段落或多文档联合证据选择 rag；普通对话、写作、翻译或通用知识选择 chat；只有明确需要已注册只读工具协作才选择 agent，复杂或规划本身不代表需要 agent。graph 未命中会回退 rag。只根据输入状态判断，不要生成解释。';
 
 // 官方推荐端点；System One 兼容格式为同域 /v1/systemone（请求体一致）
 const DEFAULT_ENDPOINT = 'https://tokenrhythm.studio/v1/decision';
@@ -358,7 +359,7 @@ function normalizeAnswers(answers, questions) {
 /**
  * 从 answers 解析路由（两种返回形态都认）：
  *   主路径：answers.route = { choice, probabilities, confidence }（单选协议）
- *   兼容路径：按路由拆成多个 noul 问题（answers.chat / rag / agent），按概率取最大
+ *   兼容路径：按路由拆成多个 noul 问题（answers.chat / graph / rag / agent），按概率取最大
  */
 function normalizeRouteAnswer(payload) {
   const answers = payload?.answers;

@@ -364,7 +364,9 @@ class GraphBuilder {
    */
   async rebuild({ forceSemantic = false } = {}) {
     const startedAt = Date.now();
-    const { documents } = await this.documentService.listDocuments({ page: 1, limit: 100_000 });
+    // listDocuments 为分页性能只返回摘要，正文必须单独读取；
+    // 否则章节概念永远无法入图，图谱会退化为标题关键词索引。
+    const documents = await this.documentService._allDocs();
     const wikiService = new WikiService({ documentService: this.documentService });
     const metas = await wikiService.listMeta();
 

@@ -1,8 +1,7 @@
 "use strict";
 
 // ==================== Wiki 优先检索管道 ====================
-// 从 rag.service.js 拆出：Wiki 导航短路检索与 Wiki/Qdrant 双管道合并。
-// 函数经 svc 派发（与 rag-pipeline/rag-generation 模式一致），测试 mock 与运行时覆盖行为不变。
+// Wiki 导航短路、Wiki/Qdrant 合并与图谱编排；测试 mock 与运行时覆盖行为保持不变。
 
 const { logEvent } = require('../observability/observability.service');
 const { clipEvidenceSources } = require('../campus/evidence.service');
@@ -120,4 +119,8 @@ function mergeWikiAndRagPipelines(wikiPipeline, ragPipeline, maxContextLength) {
   };
 }
 
-module.exports = { tryWikiPipeline, mergeWikiAndRagPipelines };
+module.exports = {
+  tryWikiPipeline,
+  mergeWikiAndRagPipelines,
+  tryGraphAwarePipelines: require('./rag-graph-orchestrator.service').tryGraphAwarePipelines,
+};

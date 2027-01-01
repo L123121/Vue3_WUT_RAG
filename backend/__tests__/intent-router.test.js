@@ -89,8 +89,8 @@ describe('IntentRouter.fastRoute', () => {
     it(`正向匹配 rag：${desc} → rag`, () => {
       const r = getRouter().fastRoute(input);
       expect(r).not.toBeNull();
-      expect(r.intent).toBe(INTENT_TYPES.KNOWLEDGE_QUERY);
-      expect(r.route).toBe('rag');
+      expect(r.intent).toBe(INTENT_TYPES.GRAPH_QUERY);
+      expect(r.route).toBe('graph');
       expect(r.confidence).toBeGreaterThan(0);
     });
   }
@@ -121,12 +121,20 @@ describe('IntentRouter.route', () => {
     expect(r.intent).toBe(INTENT_TYPES.GENERAL_CHAT);
   });
 
-  it('明确校园问题走 rag', async () => {
+  it('明确校园问题默认走 graph', async () => {
     const router = getRouter();
     const r = await router.route('学校食堂几点关门');
+    expect(r.route).toBe('graph');
+    expect(r.intent).toBe(INTENT_TYPES.GRAPH_QUERY);
+    expect(r.reason).toContain('图谱');
+  });
+
+  it('明确原文/页码问题走 rag', async () => {
+    const router = getRouter();
+    const r = await router.route('请给出学生手册第 20 页宿舍用电规定的原文');
     expect(r.route).toBe('rag');
     expect(r.intent).toBe(INTENT_TYPES.KNOWLEDGE_QUERY);
-    expect(r.reason).toContain('知识库');
+    expect(r.reason).toContain('原文');
   });
 
   it.each([
@@ -155,6 +163,19 @@ describe('IntentRouter.classify (LLM 兜底)', () => {
     expect(r.route).toBe('chat');
     expect(r.intent).toBe(INTENT_TYPES.GENERAL_CHAT);
     expect(r.confidence).toBe(0.9);
+  });
+
+  it('LLM 可返回 graph_query 并映射到 graph', async () => {
+    const fakeAi = {
+      getCompletion: async () => ({
+        content: '{"intent":"graph_query","confidence":0.88,"params":{},"reason":"概念导航"}',
+        isMock: false,
+      }),
+    };
+    const router = new IntentRouter(fakeAi);
+    const r = await router.classify('进程与线程有什么区别');
+    expect(r.route).toBe('graph');
+    expect(r.intent).toBe(INTENT_TYPES.GRAPH_QUERY);
   });
 
   it('LLM 返回无法解析的内容时走兜底 chat', async () => {

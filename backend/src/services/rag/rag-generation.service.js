@@ -95,6 +95,7 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
     reply = svc._buildNoReliableSourcesReply();
   }
 
+  if (tracer && pipeline.retrieval) tracer.setRetrieval(pipeline.retrieval);
   // 运行时引用校验：生成完成后对照上下文逐句检查（旁路，不阻断）
   const groundingStart = Date.now();
   const grounding = svc._groundingCheck(reply, pipeline.context);
@@ -126,6 +127,7 @@ async function generateAnswer(svc, { message, history, pipeline, tracer, options
  * 始终保留 RAG 上下文，服务失败或输出中断交给上层以失败终态收敛。
  */
 async function* streamAnswer(svc, { message, history, options, pipeline, tracer, totalStart, pipelineMeta }) {
+  if (tracer && pipeline.retrieval) tracer.setRetrieval(pipeline.retrieval);
   // 流式生成
   const aiStart = Date.now();
   const { prompt: enhancedPrompt, systemPrompt, isProcess } = buildPrompt(svc, message, pipeline.context);
@@ -206,6 +208,9 @@ async function* streamAnswer(svc, { message, history, options, pipeline, tracer,
         tracer.finish({
           usedRag: true,
           usedParentChild: true,
+          sourceKind: pipeline.sourceKind || null,
+          graphState: pipeline.graphGate?.state || null,
+          graphAnchor: pipeline.graphGate?.anchor || null,
           matchedDocs: pipeline.sources.length,
           retrievedChunks: pipeline.topChunks.length,
           questionType: pipeline.questionType,

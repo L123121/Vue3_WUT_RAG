@@ -116,6 +116,9 @@ class AgenticRagService {
         const retrievalStartedAt = Date.now();
         lastResult = await this.ragService.localSearchChat(query, history, {
           retrieveOnly: true,
+          route: options.route,
+          graphGate: options.graphGate,
+          graphRoute: options.graphRoute,
           category: options.category,
           traceId: trace.traceId,
           userId: options.userId,

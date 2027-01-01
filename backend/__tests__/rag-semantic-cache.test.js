@@ -161,6 +161,16 @@ describe('retrieveCandidates 语义缓存集成', () => {
     expect(svc.vectorStore.search).toHaveBeenCalledTimes(2);
   });
 
+  it('graph 与 rag 路由不共享精确或语义候选池', async () => {
+    const svc = makeSvc([1, 2, 3]);
+
+    await retrieval.retrieveCandidates(svc, '相同问题', { route: 'rag' });
+    const graphSame = await retrieval.retrieveCandidates(svc, '相同问题', { route: 'graph' });
+    expect(graphSame.trace.cacheHit).toBeUndefined();
+    expect(graphSame.trace.semanticCache).toBeUndefined();
+    expect(svc.vectorStore.search).toHaveBeenCalledTimes(2);
+  });
+
   it('开关关闭时行为与原来一致（每次都查向量库）', async () => {
     config.rag.semanticCacheEnabled = false;
     const svc = makeSvc([1, 2, 3]);

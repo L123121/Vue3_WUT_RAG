@@ -9,6 +9,16 @@ const { sanitizeDocument } = require('./doc-sanitizer.service');
 const { cleanHeaderFooter } = require('./header-footer-cleaner.service');
 const { normalizeCharacters, mergeHardLineBreaks } = require('./text-normalizer.service');
 const { deriveDocId } = require('../../utils/doc-id');
+const {
+  withDocumentWriteLock,
+  isCurrentRevision,
+} = require('./document-write-coordinator.service');
+const summaryIndex = require('./document-summary.service');
+const {
+  backfillSourceRevisions,
+  readDocListMetas,
+  listDocuments: listDocumentPage,
+} = require('./document-metadata.service');
 
 const VECTOR_STATUS = Object.freeze({
   LOCAL_ONLY: 'local_only',
@@ -44,6 +54,11 @@ class DocumentService {
   _markCorpusChanged(reason, docId) {
     const { bumpCorpusVersion } = require('./corpus-version.service');
     const version = bumpCorpusVersion({ reason, docId });
+    // 图谱缓存以图 signature 为 key，普通文档更新/删除不会推进该签名。
+    // 不清理会继续命中旧正文与旧来源修订。
+    try {
+      require('../rag/rag-graph-gate.service').clearGraphGateCache?.();
+    } catch { /* 可选模块未加载时忽略 */ }
     try {
       require('../rag/rag-retrieval.service').invalidateRetrievalCaches();
     } catch (error) {
@@ -200,147 +215,202 @@ class DocumentService {
       content = merged.content;
     }
 
-    // ===== 内容去重：同内容文档直接返回已有记录，不再产生重复向量 =====
-    const dedupEnabled = config.document?.dedupEnabled !== false && !options.force;
-    const contentHash = this._contentHash(content);
-    if (dedupEnabled) {
-      const duplicate = await this._findDuplicate(contentHash);
-      if (duplicate) {
-        logEvent('info', 'document_duplicate_skipped', { id: duplicate.id, title: duplicate.title });
-        return {
-          id: duplicate.id,
-          title: duplicate.title,
-          chunkCount: parseInt(duplicate.chunkCount) || 0,
-          indexedChunkCount: parseInt(duplicate.indexedChunkCount) || 0,
-          vectorStatus: duplicate.vectorStatus || VECTOR_STATUS.READY,
-          vectorMessage: duplicate.vectorMessage || '',
-          message: `检测到内容重复：知识库已有《${duplicate.title}》(${duplicate.id})，本次未重复入库`,
-          duplicate: true,
-          existingDocId: duplicate.id,
-        };
-      }
-    }
-
     // 确定性 docId：由 (标题, 类别) 派生，同一文档重新入库得到同一 ID，
     // 评测数据集里硬编码的 relevant_doc_ids 才有可复现的可能（见 utils/doc-id.js）
     const docId = deriveDocId(title, category);
-    const now = Date.now();
-    // 入库时固化正文 sha256：列表/详情/证据报告直接复用，避免每次读取重算全文哈希
-    const sourceRevision = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-
-    const docMetadata = {
-      id: docId,
-      title,
-      category,
-      content,
-      contentLength: content.length,
-      // 占位 0，索引完成后由 indexDocument 返回的真实切片数覆盖
-      chunkCount: 0,
-      contentHash,
-      sourceRevision,
-      createdAt: now,
-      vectorStatus: VECTOR_STATUS.INDEXING,
-      vectorMessage: '正在建立向量索引',
-      vectorUpdatedAt: now,
-      metadata: JSON.stringify(metadata),
-    };
-
-    await this.store.hset(`document:${docId}`, docMetadata);
-    await this.store.sadd('documents:all', docId);
-    await this._upsertSummary(docMetadata);
-    if (dedupEnabled) {
-      await this.store.sadd(this._hashKey(contentHash), docId);
-    }
-
-    // 覆盖语义：同一 (标题, 类别) 会派生出同一 docId，重建前必须清掉旧向量，
-    // 否则内容变短时旧的 `docId_sent_N` 会残留并继续被检索命中。
-    // 清理失败只告警不阻塞索引（首个入库场景本就没有旧点）。
-    try {
-      await this.indexingService.removeDocument(docId);
-    } catch (err) {
-      logEvent('warn', 'document_stale_vectors_cleanup_failed', { docId, error: err.message });
-    }
-    this._markCorpusChanged('document_upsert', docId);
-
-    const indexPromise = this.indexingService.indexDocument(docId, title, content, category)
-      .then(async indexedChunkCount => {
-        if (!Number.isFinite(indexedChunkCount) || indexedChunkCount <= 0) {
-          throw new Error('未生成可用向量');
+    const dedupEnabled = config.document?.dedupEnabled !== false && !options.force;
+    const contentHash = this._contentHash(content);
+    const mutation = await withDocumentWriteLock(this.store, docId, 'add', async ({ revision, releaseLock, assertHeld }) => {
+      // 去重检查也必须进入同一个写协调域：不同标题可能得到同一内容哈希，
+      // 并发检查会同时通过并生成两套重复向量。
+      if (dedupEnabled) {
+        const duplicate = await this._findDuplicate(contentHash);
+        if (duplicate && duplicate.id !== docId) {
+          logEvent('info', 'document_duplicate_skipped', { id: duplicate.id, title: duplicate.title });
+          await releaseLock();
+          return {
+            duplicate: true,
+            result: {
+              id: duplicate.id,
+              title: duplicate.title,
+              chunkCount: parseInt(duplicate.chunkCount) || 0,
+              indexedChunkCount: parseInt(duplicate.indexedChunkCount) || 0,
+              vectorStatus: duplicate.vectorStatus || VECTOR_STATUS.READY,
+              vectorMessage: duplicate.vectorMessage || '',
+              message: `检测到内容重复：知识库已有《${duplicate.title}》(${duplicate.id})，本次未重复入库`,
+              duplicate: true,
+              existingDocId: duplicate.id,
+            },
+          };
         }
-
-        const vectorMessage = `已生成 ${indexedChunkCount} 个向量`;
-        const vectorUpdatedAt = Date.now();
-        await this.store.hset(`document:${docId}`, {
-          vectorStatus: VECTOR_STATUS.READY,
-          vectorMessage,
-          vectorUpdatedAt,
-          indexedChunkCount,
-          chunkCount: indexedChunkCount,
-        });
-        await this._upsertSummary({
-          ...this._summaryOf(docMetadata),
-          vectorStatus: VECTOR_STATUS.READY,
-          vectorMessage,
-          vectorUpdatedAt,
-          chunkCount: indexedChunkCount,
-        });
-        // 索引完成后再刷新一次 corpus 版本：清掉索引窗口期内写入的"缺新文档"候选缓存
-        this._markCorpusChanged('document_index_ready', docId);
-        logEvent('info', 'document_vector_index_done', { docId, chunks: indexedChunkCount });
-        return {
-          vectorStatus: VECTOR_STATUS.READY,
-          vectorMessage,
-          indexedChunkCount,
-        };
-      })
-      .catch(async err => {
-        const vectorMessage = err.message || '向量索引失败';
-        const vectorUpdatedAt = Date.now();
-        await this.store.hset(`document:${docId}`, {
-          vectorStatus: VECTOR_STATUS.FAILED,
-          vectorMessage,
-          vectorUpdatedAt,
-        });
-        await this._upsertSummary({
-          ...this._summaryOf(docMetadata),
-          vectorStatus: VECTOR_STATUS.FAILED,
-          vectorMessage,
-          vectorUpdatedAt,
-        });
-        this._markCorpusChanged('document_index_failed', docId);
-        logEvent('error', 'document_vector_index_failed', { docId, message: vectorMessage });
-        return {
-          vectorStatus: VECTOR_STATUS.FAILED,
-          vectorMessage,
-          indexedChunkCount: 0,
-        };
-      });
-
-    // 最多等待 30 秒；超时后索引仍在后台继续，并会最终更新文档状态
-    let timeoutId;
-    const outcome = await Promise.race([
-      indexPromise,
-      new Promise(resolve => {
-        timeoutId = setTimeout(() => resolve({
-          vectorStatus: VECTOR_STATUS.INDEXING,
-          vectorMessage: '索引仍在后台处理中，请稍后刷新确认',
-          indexedChunkCount: 0,
-        }), 30000);
-      }),
-    ]);
-    if (timeoutId) clearTimeout(timeoutId);
-
-    return {
-      id: docId,
-      title,
-      chunkCount: outcome.indexedChunkCount || 0,
-      indexedChunkCount: outcome.indexedChunkCount,
-      vectorStatus: outcome.vectorStatus,
-      vectorMessage: outcome.vectorMessage,
-      message: outcome.vectorStatus === VECTOR_STATUS.READY
-        ? '文档添加成功，向量索引已完成'
-        : '文档已保存，但向量索引尚未完成',
+      }
+      return { duplicate: false, revision, releaseLock, assertHeld };
+    }, { holdThroughIndex: true });
+    if (mutation.duplicate) return mutation.result;
+    const indexRevision = mutation.revision;
+    const assertHeld = mutation.assertHeld;
+    let lockReleased = false;
+    const releaseLock = async () => {
+      if (lockReleased) return;
+      lockReleased = true;
+      await mutation.releaseLock?.();
     };
+    try {
+      // 入库时固化正文 sha256：列表/详情/证据报告直接复用，避免每次读取重算全文哈希
+      const sourceRevision = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+
+      const docMetadata = {
+        id: docId,
+        title,
+        category,
+        content,
+        contentLength: content.length,
+        // 占位 0，索引完成后由 indexDocument 返回的真实切片数覆盖
+        chunkCount: 0,
+        contentHash,
+        sourceRevision,
+        createdAt: Date.now(),
+        vectorStatus: VECTOR_STATUS.INDEXING,
+        vectorMessage: '正在建立向量索引',
+        vectorUpdatedAt: Date.now(),
+        indexRevision,
+        metadata: JSON.stringify(metadata),
+      };
+
+      await this.store.hset(`document:${docId}`, docMetadata);
+      await this.store.sadd('documents:all', docId);
+      await this._upsertSummary(docMetadata);
+      if (dedupEnabled) {
+        await this.store.sadd(this._hashKey(contentHash), docId);
+      }
+
+      // 覆盖语义：同一 (标题, 类别) 会派生出同一 docId，重建前必须清掉旧向量，
+      // 否则内容变短时旧的 `docId_sent_N` 会残留并继续被检索命中。
+      // 清理失败不能继续索引，否则旧点与新切片混在一起。
+      await this.indexingService.removeDocument(docId);
+      this._markCorpusChanged('document_upsert', docId);
+
+      const indexPromise = this.indexingService.indexDocument(
+        docId, title, content, category,
+        { assertCurrent: () => isCurrentRevision(this.store, docId, indexRevision), assertHeld },
+      )
+        .then(async indexedChunkCount => {
+          if (!Number.isFinite(indexedChunkCount) || indexedChunkCount <= 0) {
+            throw new Error('未生成可用向量');
+          }
+          // 30 秒只是 HTTP 等待上限：后台索引仍可能继续。删除或后续覆盖写入后，
+          // 旧任务不得再把状态/正文快照写回新文档。
+          if (!await isCurrentRevision(this.store, docId, indexRevision)) {
+            logEvent('info', 'document_index_stale_result_ignored', { docId, indexRevision });
+            return { vectorStatus: VECTOR_STATUS.FAILED, vectorMessage: '索引结果已被后续写入取代', indexedChunkCount: 0 };
+          }
+
+          const vectorMessage = `已生成 ${indexedChunkCount} 个向量`;
+          const vectorUpdatedAt = Date.now();
+          await this.store.hset(`document:${docId}`, {
+            vectorStatus: VECTOR_STATUS.READY,
+            vectorMessage,
+            vectorUpdatedAt,
+            indexedChunkCount,
+            chunkCount: indexedChunkCount,
+          });
+          if (!await assertHeld()) {
+            throw Object.assign(new Error('知识库写锁已失效，索引状态未提交'), { code: 'DOCUMENT_WRITE_LOCK_LOST' });
+          }
+          await this._upsertSummary({
+            ...this._summaryOf(docMetadata),
+            vectorStatus: VECTOR_STATUS.READY,
+            vectorMessage,
+            vectorUpdatedAt,
+            chunkCount: indexedChunkCount,
+          });
+          // 索引完成后再刷新一次 corpus 版本：清掉索引窗口期内写入的"缺新文档"候选缓存
+          this._markCorpusChanged('document_index_ready', docId);
+          logEvent('info', 'document_vector_index_done', { docId, chunks: indexedChunkCount });
+          return {
+            vectorStatus: VECTOR_STATUS.READY,
+            vectorMessage,
+            indexedChunkCount,
+          };
+        })
+        .catch(async err => {
+          if (!await isCurrentRevision(this.store, docId, indexRevision)) {
+            logEvent('info', 'document_index_stale_failure_ignored', { docId, indexRevision });
+            return { vectorStatus: VECTOR_STATUS.FAILED, vectorMessage: '索引任务已被后续写入取代', indexedChunkCount: 0 };
+          }
+          const vectorMessage = err.message || '向量索引失败';
+          const vectorUpdatedAt = Date.now();
+          await this.store.hset(`document:${docId}`, {
+            vectorStatus: VECTOR_STATUS.FAILED,
+            vectorMessage,
+            vectorUpdatedAt,
+          });
+          await this._upsertSummary({
+            ...this._summaryOf(docMetadata),
+            vectorStatus: VECTOR_STATUS.FAILED,
+            vectorMessage,
+            vectorUpdatedAt,
+          });
+          this._markCorpusChanged('document_index_failed', docId);
+          logEvent('error', 'document_vector_index_failed', { docId, message: vectorMessage });
+          return {
+            vectorStatus: VECTOR_STATUS.FAILED,
+            vectorMessage,
+            indexedChunkCount: 0,
+          };
+        })
+        .finally(releaseLock);
+
+      // 最多等待 30 秒；超时后索引仍在后台继续，并会最终更新文档状态
+      let timeoutId;
+      const outcome = await Promise.race([
+        indexPromise,
+        new Promise(resolve => {
+          timeoutId = setTimeout(() => resolve({
+            vectorStatus: VECTOR_STATUS.INDEXING,
+            vectorMessage: '索引仍在后台处理中，请稍后刷新确认',
+            indexedChunkCount: 0,
+          }), 30000);
+        }),
+      ]);
+      if (timeoutId) clearTimeout(timeoutId);
+
+      return {
+        id: docId,
+        title,
+        chunkCount: outcome.indexedChunkCount || 0,
+        indexedChunkCount: outcome.indexedChunkCount,
+        vectorStatus: outcome.vectorStatus,
+        vectorMessage: outcome.vectorMessage,
+        message: outcome.vectorStatus === VECTOR_STATUS.READY
+          ? '文档添加成功，向量索引已完成'
+          : '文档已保存，但向量索引尚未完成',
+      };
+    } finally {
+      // 元数据写入、旧向量清理等同步阶段失败时也必须释放；后台索引由 finally 释放。
+      await releaseLock();
+    }
+  }
+
+  /**
+   * 全库重建与所有文档写共用一把协调锁，覆盖快照读取到向量提交的整个过程。
+   * 控制器不再自行索引，启动/重连自动重建也走此入口。
+   */
+  async reindexAll(docs = null, { mode = 'rebuild' } = {}) {
+    const { acquireWriteLock } = require('./document-write-coordinator.service');
+    const lock = await acquireWriteLock(this.store, `reindex:${mode}`);
+    try {
+      const snapshot = Array.isArray(docs) ? docs : await this._allDocs();
+      this._markCorpusChanged('reindex_start', 'all');
+      const totalChunks = await this.indexingService.reindexAll(snapshot, { mode, writeLock: lock });
+      this._markCorpusChanged('reindex_done', 'all');
+      return { mode, documents: snapshot.length, totalChunks };
+    } catch (error) {
+      this._markCorpusChanged('reindex_failed', 'all');
+      throw error;
+    } finally {
+      await lock.release();
+    }
   }
 
   /**
@@ -360,48 +430,45 @@ class DocumentService {
   }
 
   async deleteDocument(docId) {
-    const docMeta = await this.store.hgetall(`document:${docId}`);
-    if (!docMeta || !docMeta.id) {
-      // 带上状态码：删除不存在的文档是 404（幂等删除的常态），此前裸 Error 会被全局
-      // 处理器映射成 500"服务器内部错误"，把正常的重复删除报成服务故障（2026-12-19 实踩）
-      throw Object.assign(new Error('文档不存在'), { statusCode: 404, code: 'DOCUMENT_NOT_FOUND' });
-    }
+    return withDocumentWriteLock(this.store, docId, 'delete', async ({ revision, assertHeld }) => {
+      const docMeta = await this.store.hgetall(`document:${docId}`);
+      if (!docMeta || !docMeta.id) {
+        // 带上状态码：删除不存在的文档是 404（幂等删除的常态），此前裸 Error 会被全局
+        // 处理器映射成 500"服务器内部错误"，把正常的重复删除报成服务故障（2026-12-19 实踩）
+        throw Object.assign(new Error('文档不存在'), { statusCode: 404, code: 'DOCUMENT_NOT_FOUND' });
+      }
 
-    // 删除向量索引后再 bump corpus 版本：避免删除窗口期内并发查询命中已删向量并写入新版本缓存
-    try {
-      await this.indexingService.removeDocument(docId);
-    } catch (err) {
-      logEvent('warn', 'document_vector_index_delete_failed', { docId, error: err.message });
-    }
+      // 先持久化删除意图并作废旧 revision：迟到索引在 embedding 完成后会检查 token，
+      // 不能把已删文档重新写回 Qdrant。
+      await this.store.hset(`document:${docId}`, {
+        indexRevision: revision,
+        vectorStatus: 'deleting',
+        vectorMessage: '正在删除向量索引',
+        vectorUpdatedAt: Date.now(),
+      });
 
-    // 清理内容哈希索引，避免删除后同内容文档被误判为重复
-    if (docMeta.contentHash) {
-      await this.store.srem(this._hashKey(docMeta.contentHash), docId).catch(() => {});
-    }
-
-    await this.store.del(`document:${docId}`);
-    await this.store.srem('documents:all', docId);
-    await this._deleteSummary(docId);
-    if (typeof this.store.hget === 'function' && typeof this.store.hdel === 'function') {
+      // 向量删除失败必须显式失败并保留元数据；否则接口报成功但旧向量仍可被检索到。
+      // 先删向量再 bump corpus 版本，避免删除窗口内缓存把已删结果写入新版本。
       try {
-        const { WikiService } = require('../wiki/wiki.service');
-        await new WikiService({ store: this.store, documentService: this }).removeDocumentMetadata(docId);
+        await this.indexingService.removeDocument(docId);
       } catch (error) {
-        logEvent('warn', 'wiki_metadata_cleanup_failed', { docId, error: error.message });
+        await this.store.hset(`document:${docId}`, {
+          indexRevision: revision,
+          vectorStatus: docMeta.vectorStatus || VECTOR_STATUS.READY,
+          vectorMessage: `删除向量失败，可重试：${error.message}`,
+          vectorUpdatedAt: Date.now(),
+        });
+        this._markCorpusChanged('document_delete_failed', docId);
+        throw error;
       }
-      // 知识图谱联动：摘除对应 Entity 与 Document 桥接节点（级联清边）
-      if (config.graph?.enabled !== false) {
-        try {
-          const { GraphBuilder } = require('../graph/graph-builder.service');
-          await new GraphBuilder({ documentService: this }).removeDocument(docId);
-        } catch (error) {
-          logEvent('warn', 'kg_document_cleanup_failed', { docId, error: error.message });
-        }
-      }
-    }
-    this._markCorpusChanged('document_delete', docId);
 
-    return { message: '文档删除成功', docId };
+      if (!await assertHeld()) {
+        throw Object.assign(new Error('知识库写锁已失效，文档元数据未删除'), { code: 'DOCUMENT_WRITE_LOCK_LOST' });
+      }
+      const { deleteDocumentMetadata } = require('./document-delete.service');
+      await deleteDocumentMetadata(this, docId, docMeta);
+      return { message: '文档删除成功', docId };
+    });
   }
 
   /**
@@ -420,160 +487,40 @@ class DocumentService {
    * 优先走存储层 hmget 仅取摘要字段；老存储实现没有 hmget 时回退 hgetall。
    */
   async _readDocListMetas(docIds) {
-    if (docIds.length === 0) return [];
-    if (typeof this.store.hmget === 'function') {
-      const pipeline = typeof this.store.pipeline === 'function' ? this.store.pipeline() : null;
-      if (pipeline && typeof pipeline.hmget === 'function') {
-        docIds.forEach(id => pipeline.hmget(`document:${id}`, DOC_LIST_FIELDS));
-        const results = await pipeline.exec();
-        return results
-          .map(([err, data]) => (err ? null : data))
-          .filter(d => d && d.id);
-      }
-      const rows = await Promise.all(docIds.map(id => this.store.hmget(`document:${id}`, DOC_LIST_FIELDS)));
-      return rows.filter(d => d && d.id);
-    }
-
-    const pipeline = this.store.pipeline();
-    docIds.forEach(id => pipeline.hgetall(`document:${id}`));
-    const results = await pipeline.exec();
-    return results
-      .map(([, data]) => data)
-      .filter(d => d && d.id);
+    return readDocListMetas(this, docIds, DOC_LIST_FIELDS);
   }
 
-  /**
-   * 为历史文档补 sourceRevision（旧版本未落库该字段）。
-   * 列表路径不读 content，缺失时按需单读一次正文并把结果写回，后续列表零额外开销。
-   */
+  /** 为历史文档补 sourceRevision（旧版本未落库该字段）。 */
   async _backfillSourceRevisions(metas) {
-    for (const meta of metas) {
-      if (!meta || meta.sourceRevision) continue;
-      if (typeof meta.content === 'string') {
-        meta.sourceRevision = crypto.createHash('sha256').update(meta.content, 'utf8').digest('hex');
-        continue;
-      }
-      if (typeof this.store.hget !== 'function') continue;
-      try {
-        const content = await this.store.hget(`document:${meta.id}`, 'content');
-        if (typeof content !== 'string') continue;
-        const revision = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-        meta.sourceRevision = revision;
-        if (typeof this.store.hset === 'function') {
-          Promise.resolve(this.store.hset(`document:${meta.id}`, { sourceRevision: revision })).catch(() => {});
-        }
-        await this._upsertSummary(meta);
-      } catch (err) {
-        logEvent('warn', 'document_source_revision_backfill_failed', { docId: meta.id, error: err.message });
-      }
-    }
+    return backfillSourceRevisions(this, metas);
   }
 
   // ==================== 文档摘要索引（分页下推） ====================
 
   _summarySupported() {
-    return typeof this.store.upsertDocumentSummary === 'function'
-      && typeof this.store.listDocumentSummaries === 'function'
-      && typeof this.store.deleteDocumentSummary === 'function'
-      && typeof this.store.listDocumentSummaryIds === 'function';
+    return summaryIndex.summarySupported(this);
   }
 
   /** 只保留列表页需要的摘要字段（不含正文） */
   _summaryOf(meta) {
-    const summary = {};
-    for (const field of DOC_LIST_FIELDS) {
-      if (meta && meta[field] !== undefined && meta[field] !== null) summary[field] = meta[field];
-    }
-    return summary;
+    return summaryIndex.summaryOf(meta, DOC_LIST_FIELDS);
   }
 
   async _upsertSummary(meta) {
-    if (!meta || !meta.id || typeof this.store.upsertDocumentSummary !== 'function') return;
-    try {
-      await this.store.upsertDocumentSummary(this._summaryOf(meta));
-    } catch (err) {
-      logEvent('warn', 'document_summary_upsert_failed', { docId: meta.id, error: err.message });
-    }
+    return summaryIndex.upsertSummary(this, meta);
   }
 
   async _deleteSummary(docId) {
-    if (typeof this.store.deleteDocumentSummary !== 'function') return;
-    try {
-      await this.store.deleteDocumentSummary(docId);
-    } catch (err) {
-      logEvent('warn', 'document_summary_delete_failed', { docId, error: err.message });
-    }
+    return summaryIndex.deleteSummary(this, docId);
   }
 
-  /**
-   * 保证摘要索引与 documents:all 同步（旧库升级/手工改动后首次列表会重建一次）。
-   * 同步后返回 true，调用方可直接走 SQL 分页；存储不支持或异常返回 false 走内存回退。
-   */
+  /** 保证摘要索引与 documents:all 同步，失败时由列表路径回退内存分页。 */
   async _ensureSummaryIndex() {
-    if (!this._summarySupported()) return false;
-    try {
-      const [summaryIds, docIds] = await Promise.all([
-        this.store.listDocumentSummaryIds(),
-        this.store.smembers('documents:all'),
-      ]);
-      const summarySet = new Set(summaryIds);
-      const docSet = new Set(docIds);
-      const synced = summaryIds.length === docIds.length
-        && docIds.every(id => summarySet.has(id));
-      if (synced) return true;
-
-      const metas = await this._readDocListMetas(docIds);
-      await this._backfillSourceRevisions(metas);
-      for (const meta of metas) {
-        if (meta?.id) await this._upsertSummary(meta);
-      }
-      // 清理已删除文档残留的摘要
-      for (const id of summaryIds) {
-        if (!docSet.has(id)) await this._deleteSummary(id);
-      }
-      return true;
-    } catch (err) {
-      logEvent('warn', 'document_summary_index_sync_failed', { error: err.message });
-      return false;
-    }
+    return summaryIndex.ensureSummaryIndex(this);
   }
 
   async listDocuments(options = {}) {
-    const { category, page = 1, limit = 20 } = options;
-
-    // 优先走摘要索引 SQL 分页（不读正文、不把全量摘要读进内存）
-    if (this._summarySupported() && await this._ensureSummaryIndex()) {
-      const { items, total } = await this.store.listDocumentSummaries({ category, page, limit });
-      await this._backfillSourceRevisions(items);
-      return {
-        documents: items.map(d => this._normalizeDocMeta(d, { includeContent: false })),
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
-      };
-    }
-
-    // 回退：内存过滤/排序/分页（非 SQLite 存储实现或无摘要索引方法时）
-    const docIds = await this.store.smembers('documents:all');
-    const metas = await this._readDocListMetas(docIds);
-    await this._backfillSourceRevisions(metas);
-
-    let documents = metas
-      .map(d => this._normalizeDocMeta(d, { includeContent: false }));
-
-    if (category) {
-      documents = documents.filter(d => d.category === category);
-    }
-
-    documents.sort((a, b) => b.createdAt - a.createdAt);
-
-    const total = documents.length;
-    const start = (page - 1) * limit;
-    const end = start + limit;
-    documents = documents.slice(start, end);
-
-    return {
-      documents,
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
-    };
+    return listDocumentPage(this, options);
   }
 
   async getDocument(docId) {

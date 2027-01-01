@@ -133,7 +133,7 @@ class IndexingService {
    * @param {Object} [options]
    * @param {Map|null} [options.oldVectors] - 内容 hash → 旧向量复用表（增量重索引用）
    */
-  async indexDocument(docId, title, content, category = 'general', { oldVectors = null } = {}) {
+  async indexDocument(docId, title, content, category = 'general', { oldVectors = null, assertCurrent = null, assertHeld = null } = {}) {
     // 0. 语料统计必须在编码前就绪：稀疏权重里的 idf 依赖它，
     //    查询侧读的是同一份（持久化）统计，否则两侧错配
     await this._ensureSparseStatsLoaded();
@@ -183,10 +183,25 @@ class IndexingService {
       logEvent('info', 'indexing_incremental_reuse', { reused: childChunks.length - freshIdx.length, total: childChunks.length, recomputed: freshIdx.length });
     }
 
-    // 4. 构造 point ID（docId_sent_i，确定性可重放）并存储
+    // 4. 构造 point ID（docId_sent_i，确定性可重放）并存储。
+    // 后台索引可能在 HTTP 等待窗口结束后继续运行；upsert 前再检查一次，
+    // 防止删除/覆盖写入后旧任务把内容重新写回向量库。
+    if (assertCurrent && !await assertCurrent()) {
+      throw Object.assign(new Error('索引任务已被后续写入取代'), { code: 'DOCUMENT_INDEX_STALE' });
+    }
+    if (assertHeld && !await assertHeld()) {
+      throw Object.assign(new Error('知识库写锁已失效，索引任务已中止'), { code: 'DOCUMENT_WRITE_LOCK_LOST' });
+    }
     const ids = childChunks.map((_, i) => `${docId}_sent_${i}`);
 
-    await this.vectorStore.addChunks(ids, reused, childChunks, metadatas);
+    await this.vectorStore.addChunks(ids, reused, childChunks, metadatas, {
+      assertCurrent: assertCurrent || assertHeld
+        ? async () => (await assertHeld?.()) !== false && (await assertCurrent?.()) !== false
+        : null,
+    });
+    if (assertCurrent && !await assertCurrent()) {
+      throw Object.assign(new Error('索引任务已被后续写入取代'), { code: 'DOCUMENT_INDEX_STALE' });
+    }
     logEvent('info', 'indexing_doc_done', { docId, vectorCount: childChunks.length });
     return childChunks.length;
   }
@@ -317,7 +332,14 @@ class IndexingService {
    * @param {string} [options.mode='rebuild'] - rebuild: reset collection 后全量重建（修复/策略变更用）
    *                                            incremental: 逐文档 hash diff，未变 chunk 复用向量
    */
-  async reindexAll(docs, { mode = 'rebuild' } = {}) {
+  async reindexAll(docs, { mode = 'rebuild', writeLock = null } = {}) {
+    // 全库重建的 snapshot/statistics/reset/upsert 必须处于同一个写协调域；
+    // 控制器和启动自动重建都通过 DocumentService.reindexAll 进入。
+    if (!writeLock) {
+      const { DocumentService } = require('./document.service');
+      const service = new DocumentService({ indexingService: this });
+      return service.reindexAll(docs, { mode });
+    }
     if (mode === 'incremental') {
       // 增量模式**不重建**统计：idf 一变，未变块复用的旧向量就与新查询向量错配。
       // 这里只确保统计就绪（进程重启后从持久化恢复），复用才是安全的。
@@ -325,6 +347,9 @@ class IndexingService {
       logEvent('info', 'indexing_incremental_start', { docCount: docs.length });
       let totalChunks = 0;
       for (const doc of docs) {
+        if (writeLock.assertHeld && !await writeLock.assertHeld()) {
+          throw Object.assign(new Error('知识库写锁已失效，重索引已中止'), { code: 'DOCUMENT_WRITE_LOCK_LOST' });
+        }
         totalChunks += await this.reindexDocument(doc.id, doc.title, doc.content, doc.category);
       }
       const { reused, embedded } = this.lastReuseStats;
@@ -342,7 +367,12 @@ class IndexingService {
 
     let totalChunks = 0;
     for (const doc of docs) {
-      const count = await this.indexDocument(doc.id, doc.title, doc.content, doc.category);
+      if (writeLock.assertHeld && !await writeLock.assertHeld()) {
+        throw Object.assign(new Error('知识库写锁已失效，全量重建已中止'), { code: 'DOCUMENT_WRITE_LOCK_LOST' });
+      }
+      const count = await this.indexDocument(doc.id, doc.title, doc.content, doc.category, {
+        assertHeld: () => writeLock.assertHeld(),
+      });
       totalChunks += count;
     }
     logEvent('info', 'indexing_full_rebuild_done', { totalChunks });

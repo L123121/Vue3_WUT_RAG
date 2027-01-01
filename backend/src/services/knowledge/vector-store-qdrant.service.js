@@ -97,19 +97,14 @@ class QdrantVectorStore {
       const { exists } = await client.collectionExists(this.collectionName);
       if (!exists) {
         const quantization = this._quantizationConfig();
-        await client.createCollection(this.collectionName, {
-          vectors: {
-            dense: { size: this.denseDim, distance: 'Cosine', on_disk: false },
-          },
-          sparse_vectors: {
-            sparse: { modifier: 'idf' },
-          },
+        const schema = {
+          vectors: { dense: { size: this.denseDim, distance: 'Cosine', on_disk: false } },
+          sparse_vectors: { sparse: { modifier: 'idf' } },
           ...(quantization ? { quantization_config: quantization } : {}),
-        });
+        };
+        await client.createCollection(this.collectionName, schema);
         logEvent('info', 'vector_store_collection_created', {
-          collection: this.collectionName,
-          denseDim: this.denseDim,
-          quantization: quantization || null,
+          collection: this.collectionName, denseDim: this.denseDim, quantization: quantization || null,
         });
       } else {
         logEvent('info', 'vector_store_collection_connected', { collection: this.collectionName });
@@ -157,6 +152,8 @@ class QdrantVectorStore {
         this._client = null;
         this._connected = false;
         this._ready = true;
+        this._readyPromise = null;
+        this._readyChecked = false;
         if (this._readyResolve) this._readyResolve();
         return;
       }
@@ -168,6 +165,8 @@ class QdrantVectorStore {
       this._client = null;
       this._connected = false;
       this._ready = true;
+      this._readyPromise = null;
+      this._readyChecked = false;
       if (this._readyResolve) this._readyResolve();
       this._scheduleReconnect();
     }
@@ -182,7 +181,7 @@ class QdrantVectorStore {
     if (!client || typeof client.getCollection !== 'function') return;
     try {
       const info = await client.getCollection(this.collectionName);
-      const vectors = info?.config?.params?.vectors;
+      const vectors = info?.result?.vectors || info?.config?.params?.vectors;
       let actualDim = null;
       if (vectors && typeof vectors === 'object') {
         if (Number.isFinite(vectors.size)) actualDim = vectors.size;
@@ -247,42 +246,53 @@ class QdrantVectorStore {
     }
   }
 
-  /** 仅等待连接就绪（不触发重建）。内部写/查操作使用，避免与 ensureReady 的重建流程互相等待 */
   async _waitConnected() {
-    while (!this._ready) {
-      await new Promise(r => setTimeout(r, 100));
-    }
+    while (!this._ready) await new Promise(r => setTimeout(r, 100));
     return this._client;
   }
 
+  /** 就绪检查：空库重建失败必须显式失败，且完成的 Promise 不得跨连接世代复用。 */
   async ensureReady() {
-    // 已就绪且已完成空库检查 → 直接返回
     if (this._ready && this._readyChecked) return;
     if (this._readyPromise) return this._readyPromise;
-
-    this._readyPromise = (async () => {
-      // 等待构造函数里异步发起的 _connect 完成
-      await this._waitConnected();
-      if (!this._client) return; // 连接失败，search 会返回空
-      // collection 为空且有文档提供者 → 从文档库重建索引
-      if (this._pointCount === 0) {
-        await this._rebuildFromDocuments();
+    let resolveReady;
+    let rejectReady;
+    const readyPromise = new Promise((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    this._readyPromise = readyPromise;
+    void (async () => {
+      try {
+        await this._waitConnected();
+        if (!this._client) {
+          this._readyChecked = true;
+          resolveReady();
+          return;
+        }
+        if (this._pointCount === 0) await this._rebuildFromDocuments();
+        const points = await this.count();
+        this._readyChecked = points > 0 || await this._hasDocumentsToRebuild();
+        resolveReady();
+      } catch (err) {
+        logEvent('warn', 'vector_store_ensure_ready_failed', { error: err.message });
+        this._readyChecked = true;
+        rejectReady(err);
+      } finally {
+        if (this._readyPromise === readyPromise) this._readyPromise = null;
       }
-      this._readyChecked = true;
     })();
+    return readyPromise;
+  }
 
-    try {
-      await this._readyPromise;
-    } catch (err) {
-      logEvent('warn', 'vector_store_ensure_ready_failed', { error: err.message });
-      this._readyChecked = true;
-    }
-    return this._readyPromise;
+  async _hasDocumentsToRebuild() {
+    if (!this._documentProvider) return false;
+    const docs = await this._documentProvider();
+    return !Array.isArray(docs) || docs.length === 0;
   }
 
   async _rebuildFromDocuments() {
-    if (!this._documentProvider) return;
-    if (this._initializing) return;
+    if (!this._documentProvider || this._initializing) return;
     this._initializing = true;
     try {
       const docs = await this._documentProvider();
@@ -290,22 +300,7 @@ class QdrantVectorStore {
         logEvent('info', 'vector_store_rebuild_skipped_empty', { message: '文档库为空，跳过重建' });
         return;
       }
-      logEvent('info', 'vector_store_rebuild_start', { docCount: docs.length });
-      const t0 = Date.now();
-      const { IndexingService } = require('./indexing.service');
-      const { EmbeddingService } = require('./embedding.service');
-      const indexing = new IndexingService(this, new EmbeddingService());
-      await indexing.reindexAll(docs);
-      logEvent('info', 'vector_store_rebuild_done', { pointCount: this._pointCount, elapsedMs: Date.now() - t0 });
-    } catch (err) {
-      logEvent('warn', 'vector_store_rebuild_failed', { error: err.message });
-      if (err.cause) {
-        const causeMsg = err.cause.message || (typeof err.cause === 'string' ? err.cause : JSON.stringify(err.cause).slice(0, 300));
-        logEvent('warn', 'vector_store_rebuild_failed_cause', { cause: causeMsg });
-      }
-      if (err.stack) {
-        logEvent('warn', 'vector_store_rebuild_failed_stack', { stack: err.stack.split('\n').slice(0, 8).join('\n') });
-      }
+      await require('./vector-store-rebuild.service').rebuildFromDocuments(this, docs);
     } finally {
       this._initializing = false;
     }
@@ -313,13 +308,13 @@ class QdrantVectorStore {
 
   // ==================== 公开 API ====================
 
-  async addChunks(ids, embeddings, documents, metadatas) {
+  async addChunks(ids, embeddings, documents, metadatas, { assertCurrent = null } = {}) {
     if (!ids.length) return;
-    // 内部写操作只等连接就绪（不触发/等待重建），避免 reindexAll 期间与外层 ensureReady 互相等待
+    // 内部写操作只等连接就绪，避免与 ensureReady 的重建流程互相等待。
     await this._waitConnected();
     if (!this._client) throw new Error('Qdrant not initialized');
 
-    // parentId → 首个子块的 pointId（同一批 addChunks 内某个父段落只有一个 payload 带 parentText）
+    // parentId → 首个子块 pointId；冗余子块按 parentPointId 回填正文。
     const firstPointByParent = new Map();
     const points = [];
     for (let i = 0; i < ids.length; i++) {
@@ -363,6 +358,9 @@ class QdrantVectorStore {
 
     for (let i = 0; i < points.length; i += BATCH_SIZE) {
       const batch = points.slice(i, i + BATCH_SIZE);
+      if (assertCurrent && !await assertCurrent()) {
+        throw Object.assign(new Error('索引任务已被后续写入取代'), { code: 'DOCUMENT_INDEX_STALE' });
+      }
       // 大文档重建时可能偶发瞬时断连(EPIPE/超时)，重试提高稳定性
       for (let attempt = 1; attempt <= UPSERT_MAX_RETRY; attempt++) {
         try {
@@ -511,18 +509,18 @@ class QdrantVectorStore {
   }
 
   async deleteByDocId(docId) {
-    if (!this._client) return;
     await this._waitConnected();
+    // 未连接时不能静默成功：调用方会移除正文，恢复后旧向量成为无法清理的孤儿。
+    if (!this._client) throw new Error('Qdrant 未连接，无法确认文档向量已删除');
     const result = await this._client.delete(this.collectionName, {
       filter: { must: [{ key: 'docId', match: { value: docId } }] },
     });
-    if (result?.status === 'completed') this._pointCount = 0; // 懒刷新，下次 count 修正
+    if (result?.status === 'completed') this._pointCount = 0;
   }
 
   /**
-   * 取回指定文档的全部向量点（含向量），供增量重索引按内容 hash 复用
-   * @returns {Promise<Array<{ id: string, text: string, dense: number[], sparse: Object }>>}
-   *          sparse 转回 {dim: weight} map 形式，与 embedBatch 输出一致
+   * 取回指定文档的全部向量点（含向量），供增量重索引按内容 hash 复用。
+   * sparse 转回 {dim: weight} map 形式，与 embedBatch 输出一致。
    */
   async getDocPoints(docId) {
     await this._waitConnected();
@@ -579,7 +577,8 @@ class QdrantVectorStore {
   }
 
   async count() {
-    if (!this._client) return 0;
+    await this._waitConnected();
+    if (!this._client) return this._pointCount;
     try {
       const result = await this._client.count(this.collectionName, { exact: true });
       this._pointCount = result.count || 0;
@@ -589,7 +588,7 @@ class QdrantVectorStore {
     }
   }
 
-  async isAvailable() {
+  isAvailable() {
     return !!this._client;
   }
 

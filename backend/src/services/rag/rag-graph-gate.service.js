@@ -38,6 +38,10 @@ function gateEnabled() {
   return config.graph?.enabled !== false && config.graph?.ragGateEnabled !== false;
 }
 
+function clearGraphGateCache() {
+  anchorCache.clear();
+}
+
 function cacheKey(query, meta) {
   return `${meta.signature || "nosig"}:${String(query || "").trim().toLowerCase()}`;
 }
@@ -293,5 +297,6 @@ module.exports = {
   buildGraphPipeline,
   collectCandidateDocuments,
   gateEnabled,
+  clearGraphGateCache,
   DRAFT_CONFIDENCE,
 };

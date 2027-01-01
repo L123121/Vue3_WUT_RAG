@@ -110,9 +110,31 @@ describe('rag-graph-gate 三态决策', () => {
 describe('rag-graph-gate 降级安全', () => {
   it('tryGraphPipeline 异常静默降级返回 null', async () => {
     const { tryGraphPipeline } = require('../src/services/rag/rag-graph-gate.service');
-    const svc = { documentService: { getDocument: vi.fn(async () => { throw new Error('DB error'); }) }, maxContextLength: 6000 };
-    const result = await tryGraphPipeline(svc, '进程与线程', {});
-    expect(result).toBeNull();
+    const config = require('../src/config');
+    const original = config.graph.ragGateEnabled;
+    config.graph.ragGateEnabled = true;
+    try {
+      const svc = { documentService: { getDocument: vi.fn(async () => { throw new Error('DB error'); }) }, maxContextLength: 6000 };
+      const result = await tryGraphPipeline(svc, '进程与线程', {});
+      expect(result).toBeNull();
+    } finally {
+      config.graph.ragGateEnabled = original;
+    }
+  });
+
+  it('KG_RAG_GATE 未设置时默认开启对话闸门', async () => {
+    const config = require('../src/config');
+    const original = config.graph.ragGateEnabled;
+    config.graph.ragGateEnabled = undefined;
+    try {
+      const { tryGraphPipeline } = require('../src/services/rag/rag-graph-gate.service');
+      const svc = { documentService: createDocumentService(), maxContextLength: 6000 };
+      // gateEnabled 不要求构建图谱；本用例只验证默认开关，实际三态由下方用例覆盖。
+      expect(require('../src/services/rag/rag-graph-gate.service').gateEnabled()).toBe(true);
+      await tryGraphPipeline(svc, '进程与线程', {});
+    } finally {
+      config.graph.ragGateEnabled = original;
+    }
   });
 
   it('KG_RAG_GATE=false 时 tryGraphPipeline 直接返回 null', async () => {
@@ -130,10 +152,17 @@ describe('rag-graph-gate 降级安全', () => {
   });
 
   it('options.graphGate=false 显式关闭时返回 null', async () => {
-    const { tryGraphPipeline } = require('../src/services/rag/rag-graph-gate.service');
-    const svc = { documentService: createDocumentService(), maxContextLength: 6000 };
-    const result = await tryGraphPipeline(svc, '进程与线程', { graphGate: false });
-    expect(result).toBeNull();
+    const config = require('../src/config');
+    const original = config.graph.ragGateEnabled;
+    config.graph.ragGateEnabled = true;
+    try {
+      const { tryGraphPipeline } = require('../src/services/rag/rag-graph-gate.service');
+      const svc = { documentService: createDocumentService(), maxContextLength: 6000 };
+      const result = await tryGraphPipeline(svc, '进程与线程', { graphGate: false });
+      expect(result).toBeNull();
+    } finally {
+      config.graph.ragGateEnabled = original;
+    }
   });
 });
 

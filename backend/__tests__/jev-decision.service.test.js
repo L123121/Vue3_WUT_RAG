@@ -79,6 +79,7 @@ describe('JevDecisionService 路由决策（choice 主协议）', () => {
           instructions: expect.any(String),
           criteria: {
             chat: expect.any(String),
+            graph: expect.any(String),
             rag: expect.any(String),
             agent: expect.any(String),
           },
@@ -101,6 +102,21 @@ describe('JevDecisionService 路由决策（choice 主协议）', () => {
     // 文档口径：input_tokens 优先，不与 expanded_tokens 相加
     expect(result.decision.usage).toMatchObject({ inputTokens: 124, source: 'input_tokens' });
     expect(result.decision.decisionSeconds).toBe(0.056);
+  });
+
+  it('Jev 可选择 graph 路由，映射为图谱查询意图', async () => {
+    const service = new JevDecisionService({
+      config: baseConfig(),
+      fetchImpl: vi.fn(async () => choiceRouteResponse({
+        answers: { route: { choice: 'graph', probabilities: { chat: 0.01, graph: 0.97, rag: 0.01, agent: 0.01 } } },
+      })),
+    });
+
+    await expect(service.decideRoute({ message: '进程与线程的区别' })).resolves.toMatchObject({
+      intent: 'graph_query',
+      route: 'graph',
+      confidence: 0.97,
+    });
   });
 
   it('兼容按路由拆成多个 noul 问题的返回（取最大概率）', async () => {
@@ -436,12 +452,16 @@ describe('JevDecisionService 工具函数与默认值', () => {
     expect(canaryOff.shouldEvaluate({ runId: 'run_1' })).toBe(false);
   });
 
-  it('路由问题为单个 choice，带三条链路的口径说明', () => {
+  it('路由问题为单个 choice，带四条链路的口径说明', () => {
     const questions = buildRouteQuestions();
     expect(Object.keys(questions)).toEqual(['route']);
     expect(questions.route.type).toBe('choice');
     expect(questions.route.instructions).toContain('单一业务链路');
-    expect(Object.keys(questions.route.criteria).sort()).toEqual(['agent', 'chat', 'rag']);
+    expect(Object.keys(questions.route.criteria).sort()).toEqual(['agent', 'chat', 'graph', 'rag']);
+    expect(questions.route.criteria.graph).toContain('概念之间的区别、联系、依赖、分类或关系');
+    expect(questions.route.criteria.rag).toContain('不允许被图谱结果短路');
+    expect(questions.route.criteria.agent).toContain('已注册');
+    expect(questions.route.instructions).toContain('未命中会回退 rag');
   });
 
   it('导出统一错误类型', () => {
