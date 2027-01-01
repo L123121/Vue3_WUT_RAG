@@ -272,12 +272,13 @@ jobs:
             PREVIOUS_IMAGE=$(docker inspect -f '{{.Image}}' "$($COMPOSE ps -q backend)" 2>/dev/null || true)
             export BACKEND_IMAGE="${{ env.IMAGE_NAME }}:${{ github.sha }}"
 
-            # 拉取最新镜像
-            $COMPOSE pull backend
+            # API 与 Worker 共用同一镜像标签，必须一起更新：
+            # 否则新 API 与旧 Worker（Job/清理/留存）会长期共存。
+            $COMPOSE pull backend worker
 
-            # 确保依赖服务就绪，再重启后端
+            # 确保依赖服务就绪，再重启后端与 Worker
             $COMPOSE up -d qdrant
-            $COMPOSE up -d --no-deps backend
+            $COMPOSE up -d --no-deps backend worker
 
             # 检查服务健康状态（首次启动含模型预热，给足 180s）
             echo "等待后端启动..."
@@ -299,7 +300,7 @@ jobs:
               fi
               echo "回滚到上一镜像 $PREVIOUS_IMAGE"
               export BACKEND_IMAGE="$PREVIOUS_IMAGE"
-              $COMPOSE up -d --no-deps backend
+              $COMPOSE up -d --no-deps backend worker
               exit 1
             fi
 

@@ -9,7 +9,7 @@
 
 | 接入面 | 位置 | 作用 |
 | --- | --- | --- |
-| 意图路由（内部） | `backend/src/services/agent/jev-decision.service.js` → `decideRoute()`，由 `ConversationOrchestrator.routeIntent` 调用 | 用决策模型在 `chat` / `rag` / `agent` 三条链路之间选择，替代纯关键词基线 |
+| 意图路由（内部） | `backend/src/services/agent/jev-decision.service.js` → `decideRoute()`，由 `ConversationOrchestrator.routeIntent` 调用 | 用决策模型在 `chat` / `graph` / `rag` / `agent` 四条链路之间选择；校园知识优先图谱，明确全文细节走 Qdrant |
 | HTTP 直连 | `POST /api/decision`、`GET /api/decision/status`（`backend/src/routes/decision.routes.js`） | 业务侧自定义 `state` + `questions` 的结构化决策，和官方 `/v1/decision` 一一对应 |
 | 可观测 | `GET /api/health` 的 `decision_model` 字段、`node backend/scripts/jev-probe.cjs` | 不放量/放量状态、冷却剩余时间、最近失败原因；密钥永远不出现在响应里 |
 
@@ -98,7 +98,24 @@
 | 帮我写一封请假邮件 | chat | 0.994 | 232ms | 86 |
 | 武汉理工有哪些食堂，分别在哪 | rag | 0.981 | 252ms | 88 |
 
-> 注意 `你好` 这类问候在生产链路上会被 `fastRoute` 零成本短路，不会真的调用模型；上表是直接打服务的测量值。
+> 注意 `你好` 这类问候在 JEV 未启用/未放量时会被 `fastRoute` 零成本短路，不会真的调用模型；上表是直接打服务的测量值。
+
+2027-01-01 起路由策略升级为 `route-capability-v3`：
+
+| 路由 | 用途 | 下游行为 |
+| --- | --- | --- |
+| `chat` | 普通对话、写作、翻译 | 不检索 |
+| `graph` | 能明确锚定到校园/课程词条、章节概念或别名，主要需要文档导航 | 图谱 found 使用导航上下文；not_found/ambiguous/异常回退 Qdrant |
+| `rag` | 正文事实、原文引用、精确措辞、页码、表格、完整段落或多文档联合证据 | **强制 Qdrant 全文检索，`graphGate=false`，不能被图谱 found 短路** |
+| `agent` | 需要已注册、已启用且已授权的只读工具补充信息的多轮问答 | 当前聊天工具为知识检索、工件读取、个人记忆检索 |
+
+**多跳不等于 Agent，也不等于图谱一定可用**：多知识点关联仍属于知识导航，可先尝试 `graph`；
+但当前确定性图只有 `PART_OF/MENTIONS/HAS_ALIAS`，跨实体依赖、因果、差异等语义边需要 LLM 草稿经管理员批准。
+因此 `graph` 的口径是“可锚定导航 + 有限邻域扩展”，不承诺普遍多跳推理。
+基线 `fastRoute` 也覆盖四类路由：校园/课程知识默认 `graph`，明确原文/页码/表格走 `rag`，工具协作走 `agent`。
+
+默认 `KG_RAG_GATE=true` 只是启用图谱通道，不代表 JEV 会把所有问题都判为 graph；`false` 可显式关闭。
+历史 A/B 的负面结论仍保留在 `docs/EVALUATION.md`，不能把该默认值变更表述为质量已经优于 Qdrant。
 
 ## 4. 灰度与熔断
 
@@ -215,7 +232,7 @@ curl -X POST http://localhost:3000/api/decision \
 
 ## 9. 已知限制
 
-- **延迟**：单次决策实测 230~730ms（网络+模型），`enforce` 模式会串在首包之前。代码默认开启且未指定 mode 时为 `enforce`；`fastRoute` 已用零成本规则拦截问候/明确多步任务，只有规则未命中的消息才会走 JEV。首次接入建议显式设 `JEV_DECISION_MODE=shadow` 观察一致率，再切 `enforce` / `canary`。
+- **延迟**：单次决策实测 230~730ms（网络+模型），`enforce` 模式会串在首包之前。代码默认开启且未指定 mode 时为 `enforce`；JEV 优先决策，fastRoute 主要在 JEV 未启用、未放量或失败时兜底。首次接入建议显式设 `JEV_DECISION_MODE=shadow` 观察一致率，再切 `enforce` / `canary`。
 - **置信度分布偏软**：`choice` 的 top1 概率在 0.53~0.99 之间，"对比/综合"类问题常落在 0.53~0.55，会被 `minConfidence` 拒绝并回落基线——这是保守设计，不是故障。
 - **模型目录不展示**：`GET /v1/models` 只列聊天模型（25 个），`NeoHorse-Jev-4B` 不在其中；这不代表不可用，以 `/v1/decision` 的实际返回为准。
 - **答案字段非文档化**：`noul` 字段名与顶层用量位置均与文档示例不同，故解析层做了宽容匹配；上游若再改字段名，只需更新 `PROBABILITY_KEYS` / `extractUsage`。

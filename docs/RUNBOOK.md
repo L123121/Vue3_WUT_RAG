@@ -95,9 +95,9 @@ DOC_MAX_PARENT_CHARS=3000        # 超长父段二次切分上限（2026-12-21�
 # 知识图谱（第 48 轮，2026-12-26）
 KG_ENABLED=true                  # 总开关：false 时图谱页不可用、文档删除不再联动清图
 KG_SEMANTIC_DRAFT=true           # LLM 语义补边草稿；false 时重建只跑确定性层，零 Token
-KG_RAG_GATE=true                 # 对话 RAG 三态闸门；false 回退纯 Wiki/Qdrant 检索
-# ⚠️ 当前确定性层语义边为 0、MENTIONS 占 48.1%，闸门效果尚未做 A/B 验证。
-#    若评测显示 MRR 劣化，应把 KG_RAG_GATE 默认改为 false（见 AGENTS.md 知识图谱小节）
+KG_RAG_GATE=true                 # 对话 RAG 三态闸门；JEV graph 路由优先使用，未命中回退 Qdrant
+# ⚠️ 2026-12-31 背靠背评测非劣性失败（Graph Recall 87.5% vs Qdrant 90.6%，MRR 0.875 vs 0.906）；
+#    2027-01-01 按产品决策默认开启，须监控 found 误锚定；设 false 可关闭图谱闸门。
 
 # LLM-as-judge 评测（独立 Key；双判抽样量化 judge 一致性）
 JUDGE_DOUBLE_JUDGE_RATIO=0.1     # 每 10 条抽 1 条复判，两次四指标差均 ≤0.1 判一致；0 关闭
@@ -159,6 +159,52 @@ node eval-agent.cjs --with-llm
 
 > Cookie 可省：脚本会用 `backend/.env` 的 `JWT_SECRET` 铸 admin JWT（`reingest-corpus.mjs` 的 `mintAdminCookie`）。
 > 本地 curl 后端要加 `--noproxy '*'`（Clash 代理会拦截 localhost 请求，表现为 502/端口未监听的假象）。
+
+## 图谱闸门 A/B
+
+`graph-gate-ab.cjs` 在独立临时 SQLite 与临时 Qdrant collection 中重建清单语料，直接调用真实
+`RagService.localSearchChat(..., { retrieveOnly: true })`，不启动 Express、不调用生成模型。
+两组使用同一索引与参数：baseline 为 `graphGate:false`，graph 为 `graphGate:true`。
+脚本输出 Recall/MRR/nDCG@5/Precision、空结果率、逐题排名与 graph found/ambiguous/not_found 分层报告。
+该脚本验证检索质量，不验证 JEV 的意图分流；JEV 路由回归由 `backend/__tests__/jev-decision.service.test.js`
+与 `backend/__tests__/conversation-orchestrator.test.js` 覆盖。
+
+运行前需在 WSL 启动临时 Qdrant（仓库自带二进制是 Linux ELF），再执行：
+
+```bash
+# 显式传仓库自带二进制时，脚本会在 run-dir 生成隔离配置并启动临时实例
+node scripts/rag-eval/graph-gate-ab.cjs --start-qdrant /mnt/d/编程项目/Vue3_武理小精灵/backend/data/qdrant-runtime/qdrant
+
+# 复用本次临时目录中的索引，仅重跑检索对比
+node scripts/rag-eval/graph-gate-ab.cjs --run-dir scripts/rag-eval/results/graph-gate-ab/full-32-v4 --reuse-index
+
+node scripts/rag-eval/graph-gate-ab.cjs --help
+```
+
+`--start-qdrant` 仅绑定回环地址，并将存储限制在本次 `run-dir`；复跑时须使用相同 `--run-dir`
+（含已有的 `index-state.json` 与 Qdrant 存储），否则无法复用索引。正式报告使用完整 32 题，不用 `--limit`。
+
+非劣性门槛保持为：graph 的 Recall、Recall@5、MRR、nDCG@5、Precision、HitRate 均不低于 baseline，
+空结果率不上升，且 found 子集也满足非劣性。未达到时仍可保留默认开启的产品策略，但必须持续记录质量风险，
+不得把开启状态表述为“效果已优于 Qdrant”；`KG_RAG_GATE=false` 可随时回退。
+线上最终 `trace.retrieval` 会记录 `graphRequested`、`graphFallback`（`not_found` / `ambiguous` / `error`；found 无回退字段）、
+`graphAmbiguous` 与 `graphRoute`；`trace.outcome` 记录 `sourceKind`、`graphState`、`graphAnchor`，用于统计误锚定与回退率。
+`route=rag` 强制 `graphGate=false`，不会产生图谱回退字段，也不会被图谱 found 短路。
+
+### JEV 路由规则评测
+
+`jev-route-eval.cjs` 使用 `route-review-cases.json` 的 28 条人工标注样本调用真实 JEV，输出准确率、混淆矩阵、
+置信度和延迟；不会调用生成模型或知识库检索。默认应用生产置信度阈值，关闭阈值用于区分模型误判与阈值拦截：
+
+```bash
+JEV_ROUTE_OUTPUT=scripts/rag-eval/results/jev-route-review-v3.json node scripts/rag-eval/jev-route-eval.cjs
+JEV_ROUTE_APPLY_THRESHOLD=false JEV_ROUTE_OUTPUT=scripts/rag-eval/results/jev-route-review-v3-raw.json node scripts/rag-eval/jev-route-eval.cjs
+```
+
+2027-01-01 历史结果：旧 `route-graph-v2` 规则应用阈值 46.4%、原始选择 64.3%；收紧能力边界后的
+`route-capability-v3` 首轮为 42.9%/50.0%，简化口径复测为 50.0%（报告 `jev-route-review-v3-simple.json`）。
+说明仅改写自然语言规则不能稳定解决 graph/chat 与 agent/chat 边界，线上仍应结合 `shadow` 观察，
+不能把规则改写视为准确率提升。
 
 评测数据：
 - `dataset/full-coverage-qa.json` — 32 题，覆盖 6 文档（当前主要评测集）

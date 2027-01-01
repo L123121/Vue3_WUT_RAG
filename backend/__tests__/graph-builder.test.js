@@ -44,13 +44,14 @@ const doc = (id, title, category, content, extra = {}) => ({
 
 const DOCS = [
   doc('doc_aaa1', '数据结构复习要点', '课程资料:数据结构', '---\ntags: [DSA, 数据结构]\n---\n\n# 数据结构复习要点'),
-  doc('doc_bbb2', '操作系统期末笔记', '课程资料:操作系统', '# 操作系统期末笔记\n\n进程与线程'),
+  doc('doc_bbb2', '操作系统期末笔记', '课程资料:操作系统', '# 操作系统期末笔记\n\n## 进程与线程\n\n进程与线程的区别'),
   doc('doc_ccc3', '离散数学题目汇总', '课程资料:离散数学', '# 离散数学题目汇总'),
 ];
 
 function createDocumentService(docs = DOCS) {
   return {
-    listDocuments: vi.fn(async () => ({ documents: docs })),
+    _allDocs: vi.fn(async () => docs),
+    listDocuments: vi.fn(async () => ({ documents: docs.map(({ content, ...meta }) => meta) })),
     getDocument: vi.fn(async (id) => docs.find((d) => d.id === id) || null),
   };
 }
@@ -118,6 +119,15 @@ describe('GraphBuilder 确定性建图', () => {
     extractDeterministic([spyDoc], {});
     // 单轮解析：正文 getter 只应被读一次（此前四轮推导会读 4 次）
     expect(contentReads).toBe(1);
+  });
+
+  it('重建读取完整正文，不依赖不含 content 的列表摘要', async () => {
+    const meta = await builder.rebuild();
+    expect(documentService._allDocs).toHaveBeenCalledTimes(1);
+    expect(documentService.listDocuments).not.toHaveBeenCalled();
+    expect(meta.conceptCount).toBeGreaterThan(3);
+    const nodes = await new GraphStore({ store }).getAllNodes();
+    expect(nodes.some((node) => node.name === '进程与线程' && node.concept)).toBe(true);
   });
 
   it('isMock 时跳过语义草稿层，零 LLM 草稿', async () => {

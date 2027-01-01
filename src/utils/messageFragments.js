@@ -354,11 +354,18 @@ export const mergeMessageRecords = (first, second) => {
 export const mergeMessageLists = (local = [], remote = []) => {
   const localList = Array.isArray(local) ? local.map(hydrateMessageFragments) : [];
   const remoteList = Array.isArray(remote) ? remote.map(hydrateMessageFragments) : [];
-  const primary = localList.length > remoteList.length ? localList : remoteList;
+  // 以较长的一侧作为顺序基线，但必须保留两侧的并集：跨端同步时，
+  // 条数相同不代表消息集合相同，只遍历主列表会静默丢掉另一侧的新消息。
+  const primary = localList.length >= remoteList.length ? localList : remoteList;
   const secondary = primary === localList ? remoteList : localList;
+  const primaryIds = new Set(primary.filter((message) => message.id).map((message) => message.id));
   const secondaryById = new Map(secondary.filter((message) => message.id).map((message) => [message.id, message]));
-  return primary.map((message) => {
+  const merged = primary.map((message) => {
     const peer = secondaryById.get(message.id);
     return peer ? mergeMessageRecords(message, peer) : message;
   });
+  for (const message of secondary) {
+    if (message.id && !primaryIds.has(message.id)) merged.push(message);
+  }
+  return merged;
 };

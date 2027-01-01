@@ -384,6 +384,22 @@ describe('QdrantVectorStore', () => {
     });
   });
 
+  it('deleteByDocId 在 Qdrant 未连接时失败，不静默删除元数据', async () => {
+    store._connected = false;
+    store._client = null;
+    store._ready = true;
+    await expect(store.deleteByDocId('doc-a')).rejects.toThrow('Qdrant 未连接');
+    expect(fakeClient.delete).not.toHaveBeenCalled();
+  });
+
+  it('空库自动重建失败会拒绝就绪，而不是吞错后标记 ready', async () => {
+    store._documentProvider = async () => [{ id: 'doc-a', title: 'A', content: '正文', category: 'general' }];
+    vi.spyOn(store, '_rebuildFromDocuments').mockRejectedValue(new Error('rebuild failed'));
+    await expect(store.ensureReady()).rejects.toThrow('rebuild failed');
+    expect(store._readyChecked).toBe(true);
+    expect(store._readyPromise).toBeNull();
+  });
+
   it('resetCollection 删除并重建 collection', async () => {
     await store.resetCollection();
     expect(fakeClient.deleteCollection).toHaveBeenCalledWith('wuli_elf_chunks');
@@ -481,7 +497,9 @@ describe('QdrantVectorStore', () => {
     expect(fakeClient.query).toHaveBeenCalled();
 
     await broken.ensureReady();
-    expect(broken._readyChecked).toBe(true);
+    // 没有 documentProvider 且 collection 为空：不能宣称已完成可重建的就绪检查。
+    expect(broken._readyChecked).toBe(false);
+    expect(broken._readyPromise).toBeNull();
   });
 
   it('并发连接中落败的一次不得置空谁胜出的 client（世代号隔离）', async () => {

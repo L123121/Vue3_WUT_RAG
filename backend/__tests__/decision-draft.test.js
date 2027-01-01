@@ -65,6 +65,8 @@ describe('route-registry 路由分类唯一事实来源', () => {
     expect(intentOfRoute('rag')).toBe(INTENT_TYPES.KNOWLEDGE_QUERY);
     expect(intentOfRoute('chat')).toBe(INTENT_TYPES.GENERAL_CHAT);
     expect(intentOfRoute('agent')).toBe(INTENT_TYPES.COMPLEX_TASK);
+    expect(routeOfIntent(INTENT_TYPES.GRAPH_QUERY)).toBe('graph');
+    expect(intentOfRoute('graph')).toBe(INTENT_TYPES.GRAPH_QUERY);
   });
 
   it('未知意图/路由有安全兜底，不会产出 undefined 路由', () => {
@@ -74,6 +76,7 @@ describe('route-registry 路由分类唯一事实来源', () => {
 
   it('路由白名单校验（Jev 外部决策输出靠它兜底）', () => {
     expect(isAllowedRoute('rag')).toBe(true);
+    expect(isAllowedRoute('graph')).toBe(true);
     expect(isAllowedRoute('delete_all')).toBe(false);
     expect(isAllowedRoute('')).toBe(false);
     expect([...ALLOWED_ROUTES]).toEqual(Object.keys(ROUTES));

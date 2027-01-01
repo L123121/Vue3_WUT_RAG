@@ -139,6 +139,7 @@ describe('配置诊断', () => {
       RAG_CACHE_ENABLED: 'maybe',
       RAG_RERANK_ENABLED: 'false',
       AGENTIC_RAG_ENABLED: 'true',
+      KG_RAG_GATE: '0',
     });
     const byEnv = Object.fromEntries(warnings.map((w) => [w.env, w.code]));
     expect(byEnv.RAG_MMR_ENABLED).toBe('boolean_false_ignored');
@@ -146,6 +147,7 @@ describe('配置诊断', () => {
     expect(byEnv.RAG_CACHE_ENABLED).toBe('boolean_invalid');
     expect(byEnv.RAG_RERANK_ENABLED).toBeUndefined(); // 合法 false
     expect(byEnv.AGENTIC_RAG_ENABLED).toBeUndefined(); // 合法 true
+    expect(byEnv.KG_RAG_GATE).toBe('boolean_false_ignored'); // 默认开，只有 false 才关闭
   });
 
   it('Provider/存储/安全相关未配齐告警', () => {

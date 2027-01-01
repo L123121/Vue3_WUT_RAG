@@ -317,7 +317,7 @@ module.exports = {
     maxMessageChars: parseInt(process.env.JEV_DECISION_MAX_MESSAGE_CHARS, 10) || 4000,
     maxHistoryItems: parseInt(process.env.JEV_DECISION_MAX_HISTORY_ITEMS, 10) || 4,
     maxHistoryChars: parseInt(process.env.JEV_DECISION_MAX_HISTORY_CHARS, 10) || 1200,
-    policyVersion: process.env.JEV_DECISION_POLICY_VERSION || 'route-v1',
+    policyVersion: process.env.JEV_DECISION_POLICY_VERSION || 'route-capability-v3',
     // /api/decision 直连入参上限（与路由无关，防超长 state 撑爆计费）
     maxStateChars: Number.isFinite(jevMaxStateCharsEnv)
       ? Math.min(Math.max(jevMaxStateCharsEnv, 100), 50000)
@@ -377,7 +377,8 @@ module.exports = {
     // LLM 语义补边草稿：KG_SEMANTIC_DRAFT=false 时重建只跑确定性层，零 Token
     semanticDraftEnabled: process.env.KG_SEMANTIC_DRAFT !== 'false',
     // 对话 RAG 三态闸门（2026-12-26）：found→图谱导航管道；ambiguous→候选辅助；
-    // not_found→降级 Qdrant（校园图谱是词条/章节概念子集，不对正文细节问题硬拒答）
+    // not_found→降级 Qdrant（校园图谱是词条/章节概念子集，不对正文细节问题硬拒答）。
+    // 2027-01-01 起按产品策略默认开启；质量风险与历史 A/B 负面结果保留在评测文档中。
     ragGateEnabled: process.env.KG_RAG_GATE !== 'false',
   },
   // 记忆系统（2026-09-03 新增）：LLM 记忆提取与分类治理

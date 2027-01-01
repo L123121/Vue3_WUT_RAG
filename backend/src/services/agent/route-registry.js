@@ -9,15 +9,17 @@
  */
 
 const INTENT_TYPES = Object.freeze({
-  KNOWLEDGE_QUERY: "knowledge_query", // 校内知识问答 → rag
+  GRAPH_QUERY: "graph_query",         // 可锚定词条/章节概念，图谱优先导航，未命中回退 Qdrant → graph
+  KNOWLEDGE_QUERY: "knowledge_query", // 正文事实/原文/精确条款/多文档证据，强制 Qdrant → rag
   GENERAL_CHAT: "general_chat",       // 普通闲聊 → chat
-  COMPLEX_TASK: "complex_task",       // 多步/复合任务 → agent
+  COMPLEX_TASK: "complex_task",       // 需要已注册只读工具协作的多轮问答 → agent
 });
 
 const ROUTES = Object.freeze({
   chat: { intent: INTENT_TYPES.GENERAL_CHAT, description: "普通对话" },
-  rag: { intent: INTENT_TYPES.KNOWLEDGE_QUERY, description: "知识库检索" },
-  agent: { intent: INTENT_TYPES.COMPLEX_TASK, description: "多步任务" },
+  graph: { intent: INTENT_TYPES.GRAPH_QUERY, description: "可锚定知识的图谱导航" },
+  rag: { intent: INTENT_TYPES.KNOWLEDGE_QUERY, description: "知识库全文检索" },
+  agent: { intent: INTENT_TYPES.COMPLEX_TASK, description: "只读工具协作问答" },
 });
 
 const ROUTE_NAMES = Object.freeze(Object.keys(ROUTES));

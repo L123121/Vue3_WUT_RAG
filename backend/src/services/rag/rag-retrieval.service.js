@@ -23,8 +23,8 @@ const semanticCache = new SemanticCache({
   threshold: config.rag.semanticCacheThreshold || 0.95,
 });
 
-const retrievalCacheKey = (query, searchTopK) => (
-  `c${getCorpusVersion()}|${String(query || '').trim().toLowerCase()}|k${searchTopK}`
+const retrievalCacheKey = (query, searchTopK, route = "rag") => (
+  `c${getCorpusVersion()}|r${route === "graph" ? "graph" : "rag"}|${String(query || '').trim().toLowerCase()}|k${searchTopK}`
 );
 
 /**
@@ -43,13 +43,14 @@ async function retrieveCandidates(svc, query, options = {}) {
   const searchTopK = parseInt(options.topK || options.childTopK || svc.searchTopK, 10) || svc.searchTopK;
   const tracer = options.tracer || null;
   const queryVariant = options.queryVariant || 'primary';
+  const retrievalRoute = options.route === "graph" || options.graphGate === true ? "graph" : "rag";
 
   // 缓存拦截：noCache（评测隔离）/显式 category（调用方意图过滤）不缓存。
   // tracer 只是观测对象不参与检索语义，此前排除导致生产链路缓存永不命中（每次都全量 embedding+向量库往返）
   const canCache = config.rag.cacheEnabled && !options.noCache && !options.category;
   if (canCache) {
     // 键含 topK：不同 topK 的调用共享条目会拿到截断长度错误的候选池
-    const cacheKey = retrievalCacheKey(query, searchTopK);
+    const cacheKey = retrievalCacheKey(query, searchTopK, retrievalRoute);
     const cached = retrievalCache.get(cacheKey);
     if (cached) {
       // 返回 trace 拷贝：dualRetrieve 会向 trace 追加 queryRewrite/queryDecompose 等字段，
@@ -68,7 +69,7 @@ async function retrieveCandidates(svc, query, options = {}) {
   const autoCategory = !explicitCategory ? svc._inferDocCategory(query) : null;
   const effectiveCategory = explicitCategory || autoCategory || null;
   // 语义缓存作用域：topK / 类别过滤 / 查询变体不同不可互换候选池
-  const semanticScope = { topK: searchTopK, category: effectiveCategory || null, variant: queryVariant };
+  const semanticScope = { topK: searchTopK, category: effectiveCategory || null, variant: queryVariant, route: retrievalRoute };
 
   const trace = {
     mode: config.embedding.provider === 'remote'
@@ -206,7 +207,7 @@ async function retrieveCandidates(svc, query, options = {}) {
   // 若写入会让同一查询在 TTL 内全部命中空缓存、即便故障已恢复也答"无可靠来源"
   //（语义缓存本来就有 candidates.length > 0 闸门，精确缓存此前漏了）
   if (canCache && candidates.length > 0) {
-    const cacheKey = retrievalCacheKey(query, searchTopK);
+    const cacheKey = retrievalCacheKey(query, searchTopK, retrievalRoute);
     retrievalCache.set(cacheKey, {
       candidates,
       corpusVersion,

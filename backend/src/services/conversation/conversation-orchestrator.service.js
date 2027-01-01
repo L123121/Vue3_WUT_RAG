@@ -144,6 +144,35 @@ class ConversationOrchestrator {
     };
   }
 
+  _isGraphRoute(route) {
+    return route === "graph" && config.graph?.enabled !== false;
+  }
+
+  _ragContext(context, routing) {
+    if (routing?.route === "rag") {
+      return { ...context, route: "rag", graphGate: false };
+    }
+    if (!this._isGraphRoute(routing?.route)) return context;
+    return {
+      ...context,
+      route: "graph",
+      graphGate: true,
+      graphRoute: {
+        provider: routing?.decision?.provider || "baseline",
+        confidence: routing?.confidence ?? null,
+        intent: routing?.intent || "graph_query",
+      },
+    };
+  }
+
+  _withEffectiveRouteContext(context, prepared) {
+    const routeContext = prepared.ragContext || context;
+    const effectiveRouting = prepared.routing?.route === "rag" && prepared.route === "rag"
+      ? { route: "rag" }
+      : prepared.routing;
+    return this._ragContext(routeContext, effectiveRouting);
+  }
+
   async _prepare(message, history, context) {
     const safeHistory = Array.isArray(history) ? history : [];
     const [routing, memoryContext] = await Promise.all([
@@ -166,6 +195,7 @@ class ConversationOrchestrator {
       memoryContext,
       memoryInjected,
       profileContext: isAgentRoute ? this._extractProfileSection(memoryContext) : "",
+      ragContext: this._ragContext(context, routing),
     };
   }
 
@@ -203,7 +233,13 @@ class ConversationOrchestrator {
       }
       : null;
     return routing
-      ? { ...routing, route: "rag", reason, ...(decision ? { decision } : {}) }
+      ? {
+        ...routing,
+        route: "rag",
+        intent: INTENT_TYPES.KNOWLEDGE_QUERY,
+        reason,
+        ...(decision ? { decision } : {}),
+      }
       : {
         intent: INTENT_TYPES.COMPLEX_TASK,
         confidence: 0,
@@ -292,11 +328,11 @@ class ConversationOrchestrator {
         if (!err?.agentShouldFallback) throw err;
         logEvent("warn", "conversation_agent_fallback", { error: err.message });
         // 降级回 RAG 时补回完整记忆注入（Agent 路由本身不注入历史记忆）
-        result = await this.ragService.chat(message, this._withMemoryHistory(prepared.history, prepared.memoryContext), context);
+        result = await this.ragService.chat(message, this._withMemoryHistory(prepared.history, prepared.memoryContext), this._withEffectiveRouteContext(agentContext, prepared));
         prepared.routing = this._agentFallbackRouting(prepared.routing);
       }
     } else {
-      result = await this.ragService.chat(message, prepared.history, context);
+      result = await this.ragService.chat(message, prepared.history, this._withEffectiveRouteContext(context, prepared));
     }
 
     const intent = this._intentResult(prepared.routing);
@@ -396,7 +432,7 @@ class ConversationOrchestrator {
       const ragHistory = prepared.memoryInjected
         ? prepared.history
         : this._withMemoryHistory(prepared.history, prepared.memoryContext);
-      for await (const event of this.ragService.chatStream(message, ragHistory, context)) {
+      for await (const event of this.ragService.chatStream(message, ragHistory, this._withEffectiveRouteContext(context, prepared))) {
         if (event.type === "content" && !event.done) fullReply += event.content || "";
         yield event.type === "trace" ? { ...event, channel: event.channel || "rag" } : event;
       }

@@ -124,6 +124,8 @@ describe('IndexingService 增量重索引（chunk hash 复用）', () => {
   });
 
   it('reindexAll incremental 模式不 reset collection 且逐文档 diff；rebuild 模式保持 reset', async () => {
+    // 此用例只验证 IndexingService 的增量算法，写协调由 DocumentService 单测覆盖。
+    const noopLock = { release: vi.fn().mockResolvedValue(undefined), assertHeld: vi.fn().mockResolvedValue(true) };
     const { IndexingService } = { IndexingService: getIndexingService() };
     const probe = new IndexingService({ addChunks: vi.fn() }, { embedBatch: vi.fn() });
     const oldTexts = probe._splitParagraphs(CONTENT).flatMap((p) => probe._splitSentences(p));
@@ -132,14 +134,14 @@ describe('IndexingService 增量重索引（chunk hash 复用）', () => {
 
     // incremental
     const inc = makeHarness(makeOldPoints(oldTexts));
-    await inc.svc.reindexAll(docs, { mode: 'incremental' });
+    await inc.svc.reindexAll(docs, { mode: 'incremental', writeLock: noopLock });
     expect(inc.vectorStore.resetCollection).not.toHaveBeenCalled();
     expect(inc.vectorStore.getDocPoints).toHaveBeenCalledWith('doc_1');
     expect(inc.embeddingService.embedBatch).not.toHaveBeenCalled();
 
     // rebuild（默认，修复语义）
     const reb = makeHarness(makeOldPoints(oldTexts));
-    await reb.svc.reindexAll(docs);
+    await reb.svc.reindexAll(docs, { writeLock: noopLock });
     expect(reb.vectorStore.resetCollection).toHaveBeenCalledTimes(1);
     expect(reb.embeddingService.embedBatch).toHaveBeenCalled();
   });

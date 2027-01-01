@@ -6,7 +6,7 @@
 
 > 当前仓库不包含成绩、课表、考试安排等教务系统查询工具；账号体系为项目自有注册与登录。
 
-> **知识库语料说明**：`ragdata/` 中有 14 份文档自带 `source: 模拟数据（演示用）` 标注，属于为演示检索链路而编写的虚构内容（不来自武汉理工大学官方渠道）。下文所有检索/生成指标都是在这套固定语料上测得的**技术链路表现**，不代表内容的真实性，也不应被当作校园信息参考。
+> **知识库语料说明**：`ragdata/` 中有 15 份文档自带 `source: 模拟数据（演示用）` 标注，属于为演示检索链路而编写的虚构内容（不来自武汉理工大学官方渠道）；当前评测清单共 54 篇。下文所有检索/生成指标都是在这套固定语料上测得的**技术链路表现**，不代表内容的真实性，也不应被当作校园信息参考。
 
 ## 核心能力
 
@@ -38,6 +38,8 @@
 - Embedding 与 Reranker 为本地 ONNX BGE 模型（离线加载，可选 int8 量化，向量内存约省 75%），除生成环节外 RAG 链路零模型 API 调用。
 - 语义缓存：精确缓存 miss 后按查询向量余弦相似度（默认 ≥0.95）复用近义问题的检索候选池，省一次向量库往返（`RAG_SEMANTIC_CACHE_ENABLED` 开启）。
 - 增量重索引：重索引时按 chunk 内容 hash 对齐，未变段落直接复用已有向量，只重算新增/变化部分。
+- 知识库写一致性：add / delete / 全库重建共用跨进程写协调锁，索引任务持锁到向量提交；删除向量失败会保留文档元数据，旧索引不能覆盖新 revision。未配置 `REDIS_URL` 时锁位于 `<SQLITE_DB_PATH>.write-lock`，多实例必须共享同一数据卷/锁文件，或配置 Redis 使用全局锁。
+- 知识图谱：受控 Schema、确定性建图与 LLM 语义草稿审批；对话闸门 `KG_RAG_GATE` 默认开启，JEV 通过 `graph` 路由优先使用图谱，未命中自动回退 Qdrant。
 - Docker 多阶段构建、Docker Compose、GitHub Actions 和健康检查。
 
 ## 会话编排
@@ -59,7 +61,7 @@ flowchart TD
 路由原则：
 
 1. 高置信规则优先，避免每条消息额外调用一次 LLM。
-2. 只有明确命中校园/课程资料/文档检索规则时才进入 RAG；**未命中规则时默认走普通对话（chat）**，避免所有问题都触发知识库检索。RAG 无可靠来源时降级为普通模型回答。
+2. 只有明确命中校园/课程资料/文档检索规则时才进入检索；**未命中规则时默认走普通对话（chat）**，避免所有问题都触发知识库检索。JEV `enforce` 模式下优先判断 `graph`（可锚定词条/章节概念的导航，未命中回退 Qdrant）或 `rag`（正文事实、原文、精确条款、多文档证据，强制 Qdrant）。`agent` 仅用于已注册只读工具协作，不因问题复杂或规划就选择 Agent。RAG 无可靠来源时降级为普通模型回答。
 3. Agent 决策或工具执行失败时自动降级至 RAG。
 4. `INTENT_CLASSIFY_ENABLED=true` 可开启 LLM 意图分类；默认关闭以降低首包延迟。
 5. `AGENT_TOOL_ENABLED=false` 可关闭工具调度并回退 RAG 链路。
@@ -86,20 +88,19 @@ flowchart TD
 
 | 服务 | 文件 | 职责 |
 | --- | --- | --- |
-| 会话编排 | `backend/src/services/conversation-orchestrator.service.js` | 统一处理 chat、RAG、Agent 与记忆 |
-| 意图路由 | `backend/src/services/intent-router.service.js` | 快速规则、可选 LLM 分类和默认兜底 |
-| Agent | `backend/src/services/agent.service.js` | 多轮工具决策、执行、收尾和轨迹输出 |
-| 工具注册 | `backend/src/services/tool-registry.service.js` | Schema 校验、超时、取消和结构化结果 |
-| 内置工具 | `backend/src/services/agent-tools.js` | 知识库检索与安全数学计算 |
-| RAG 管道 | `backend/src/services/rag.service.js` | 管道编排、生成、trace 与降级 |
-| 检索管道 | `backend/src/services/rag-retrieval.service.js` | 向量召回、父段聚合、多路检索合并 |
-| Query 改写 | `backend/src/services/rag-query-rewrite.service.js` | 多轮指代/省略检测与 LLM 改写缓存 |
-| 上下文组装 | `backend/src/services/rag-context-builder.service.js` | 子片段父段归并与上下文构建 |
-| 排序策略 | `backend/src/services/rag-ranking.service.js` | 问题分类、自适应截断和 MMR 去重 |
-| Embedding | `backend/src/services/embedding.service.js` | 本地 BGE dense 与 n-gram sparse |
-| Reranker | `backend/src/services/reranker.service.js` | BGE cross-encoder 语义重排 |
-| 向量存储 | `backend/src/services/vector-store-qdrant.service.js` | Qdrant collection 与混合检索 |
-| 向量适配 | `backend/src/services/vector-store-qdrant.service.js` | Qdrant 独立服务（唯一后端） |
+| 会话编排 | `backend/src/services/conversation/conversation-orchestrator.service.js` | 统一处理 chat、RAG、Agent 与记忆 |
+| 意图路由 | `backend/src/services/agent/intent-router.service.js` | JEV 在 `chat` / `graph` / `rag` / `agent` 中选择；未命中时普通对话兜底 |
+| Agent | `backend/src/services/agent/agent.service.js` | 多轮工具决策、执行、收尾和轨迹输出 |
+| 工具注册 | `backend/src/services/agent/tool-registry.service.js` | Schema 校验、超时、取消和结构化结果 |
+| 内置工具 | `backend/src/services/agent/agent-tools.service.js` | 知识库检索、受控工件读取与用户记忆检索 |
+| RAG 管道 | `backend/src/services/rag/rag.service.js` | 管道编排、生成、trace 与降级 |
+| 检索管道 | `backend/src/services/rag/rag-retrieval.service.js` | 向量召回、父段聚合、多路检索合并 |
+| Query 改写 | `backend/src/services/rag/rag-query-rewrite.service.js` | 多轮指代/省略检测与 LLM 改写缓存 |
+| 上下文组装 | `backend/src/services/rag/rag-context-builder.service.js` | 子片段父段归并与上下文构建 |
+| 排序策略 | `backend/src/services/rag/rag-ranking.service.js` | 问题分类、自适应截断和 MMR 去重 |
+| Embedding | `backend/src/services/knowledge/embedding.service.js` | 本地 BGE dense 与 n-gram sparse |
+| Reranker | `backend/src/services/knowledge/reranker.service.js` | BGE cross-encoder 语义重排 |
+| 向量存储 | `backend/src/services/knowledge/vector-store-qdrant.service.js` | Qdrant collection 与混合检索（唯一后端） |
 
 ### 评测结果
 
@@ -107,10 +108,11 @@ flowchart TD
 
 > 口径说明：以下指标在**含模拟数据**的知识库上测得，衡量的是检索与生成链路本身的效果，不能等同于真实校园问答的准确率。数据集中的 `relevant_doc_ids` 指向具体入库批次产生的文档 ID，在他人环境重新入库后该映射会失效——复现前请先重建映射（见「评测复现性」）。
 
-- **检索质量**（官方评测，full-coverage 32 题，加权融合 + MMR）：Recall **97.4%**、MRR **0.977**、nDCG@5 **0.970**、HitRate **100%**。
-- **融合策略消融**：RRF(k=10) 与加权融合打平（Recall 同为 97.4%，MRR/nDCG@5 微弱领先 0.007/0.004，属噪声级差异）；RRF(k=60) 因排名差异被过度压扁明显劣化（Recall 74.5%），最终默认保留加权融合。
+> **当前基线**：54 篇语料、`full-coverage-qa.json` 32 题，Recall **92.2%**、MRR **0.906**、nDCG@5 **0.902**、HitRate **93.8%**（2026-12-29）。历史生产最好成绩 97.4% / 0.977 / 0.970 / 100% 仅保留在 [评测记录](docs/EVALUATION.md) 中，不再作为当前指标宣传。上述数字衡量含模拟语料的链路表现，不代表校园信息真实性。
+
+- **融合策略消融**：RRF(k=10) 与加权融合打平（Recall 同为 97.4%，MRR/nDCG@5 属噪声级差异）；RRF(k=60) 明显劣化（Recall 74.5%），最终默认保留加权融合。
 - **MMR 消融**：修复前默认 MMR 使 Recall 降至 80.7%（相关父段被多样性排序挤出截断窗口），修复后 MMR 与关闭 MMR 均达 97.4%。
-- **生成质量**（RAGAS，campus-qa 32 题，judge 模型 step-3.7-flash）：Faithfulness **91.7%**、Context Recall **81.5%**。
+- **生成质量**：历史 RAGAS（campus-qa 32 题，judge 模型 step-3.7-flash）Faithfulness **91.7%**、Context Recall **81.5%**；该数据集只覆盖 1 个文档，已不作为当前主评测集。
 - **零成本防线**：grounding 句级 bigram 覆盖率校验、正则 query 分解、入库 prompt-injection 清洗均不消耗模型调用；grounding 之上可叠加 faithfulness 硬门禁（`RAG_FAITHFULNESS_GATE=warn|enforce`，低溯源回答警示/拦截）与请求级 LLM 成本硬门禁（`COST_GATE_*`，单次请求调用数/token 超限 fail-closed）。
 
 ### 评测复现性
@@ -128,7 +130,7 @@ docId 由 `backend/src/utils/doc-id.js` 从 **(标题, 类别)** 确定性派生
 
 复现步骤：启动后端与 Qdrant → `npm run eval:corpus-reingest`（先演练核对计划，`--write` 执行删旧档+入库）→ `npm run eval:corpus-check` 通过 → 再跑评测。
 
-> **对齐状态（2026-09-28）**：数据集 ↔ 清单已完全对齐——21 处历史引用全部归一到确定性 ID（`qa.json` 的 15 处老 UUID 8 位前缀截断、`full-coverage-deploy-qa.json` 的 5 处《Agent学习笔记》更早世代 UUID `doc_daff1331-…`，后者已作为别名登记进清单 `legacyId`）；清单已扩至 29 篇（医疗/体育/交通指南、数据库/操作系统高频面试题等此前清单外的 5 篇已补进）。剩余偏差仅在知识库侧：现库 20 篇文档仍是改造前的随机 UUID 世代，运行 `npm run eval:corpus-reingest -- --write` 即可按清单重建（脚本先删旧 UUID 文档再上传，规避内容去重把新上传映射回旧 ID）。
+> **历史记录（2026-09-28）**：当时数据集 ↔ 清单已完全对齐——21 处历史引用全部归一到确定性 ID（`qa.json` 的 15 处老 UUID 8 位前缀截断、`full-coverage-deploy-qa.json` 的 5 处《Agent学习笔记》更早世代 UUID `doc_daff1331-…`，后者已作为别名登记进清单 `legacyId`）；清单当时扩至 29 篇（医疗/体育/交通指南、数据库/操作系统高频面试题等此前清单外的 5 篇已补进）。当时知识库仍有 20 篇随机 UUID 文档，需运行 `npm run eval:corpus-reingest -- --write` 重建。**当前清单已扩至 54 篇，上述 29 篇/20 篇仅描述当时状态。**
 
 ## 页面路由
 
@@ -241,7 +243,7 @@ npm run dev
 - 后台任务：质量审计、Wiki 互链、上传清理和隐私留存写入后台 Job，默认落在 MySQL。管理员可通过 `/api/metrics/jobs` 查看失败任务并重试。
 - 数据库迁移：默认启动时执行 `backend/src/db/mysql-migrations/`，失败会阻止监听。SQLite 键值迁移仍执行 `backend/src/db/migrations/`。
 - 手动迁移：`npm --prefix backend run db:mysql:migrate`。从旧 SQLite 导入用户、会话、任务、附件元数据和反馈：`npm --prefix backend run db:sqlite:import-mysql`。`npm run db:migrate` 只跑 SQLite 键值迁移。
-- 第二阶段运行模式：可配置 `REDIS_URL` 启用跨实例 Job 通知与短租约；容器部署时 API 与 Worker 分离，Worker 通过 `npm --prefix backend run worker` 执行后台任务。未配置 Redis 时保持单机模式。
+- 第二阶段运行模式：可配置 `REDIS_URL` 启用跨实例 Job 通知与短租约；容器部署时 API 与 Worker 分离，Worker 通过 `npm --prefix backend run worker` 执行后台任务。CI/CD 会同步更新和回滚 API 与 Worker，确保两者使用同一镜像版本。未配置 Redis 时保持单机模式。
 
 容器部署的运行关系：
 
@@ -262,7 +264,7 @@ npm run dev          # 启动 Vite
 npm start            # 启动 Express
 npm run lint:check   # ESLint 检查
 npm run lint         # ESLint 自动修复
-npm test             # 日常快速测试：前后端并行，目标 60 秒内
+npm test             # 日常快速测试：前后端并行，不含真实模型/Qdrant 重型用例
 npm run test:all     # 完整测试：包含重型存储与解析用例
 npm run test:integration # 单独运行重型集成测试
 npm run eval:rag-baseline   # 调用评测 API，生成 Recall/MRR/nDCG 基线
@@ -341,6 +343,9 @@ RAG 与 Agent 评测脚本位于 `scripts/rag-eval/`，主要数据集位于 `sc
 | `RAG_WIKI_FIRST_ENABLED` | `true` | 启用已上架且未漂移的 Wiki 词条检索 |
 | `RAG_WIKI_HYBRID_ENABLED` | `true` | Wiki 命中时是否与 Qdrant 候选合并；关闭可回退 Wiki 短路 |
 | `RAG_WIKI_FIRST_MAX_ENTRIES` | `3` | Wiki 导航最多注入的词条数量 |
+| `KG_ENABLED` | `true` | 知识图谱总开关；关闭后不提供图谱页与文档删除联动 |
+| `KG_SEMANTIC_DRAFT` | `true` | 建图时是否生成 LLM 语义边草稿；`false` 只跑确定性层 |
+| `KG_RAG_GATE` | `true` | 对话检索图谱闸门；JEV `graph` 路由使用，未命中自动回退 Qdrant；设 `false` 可关闭 |
 
 ### 可选能力
 

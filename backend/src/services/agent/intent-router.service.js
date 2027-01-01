@@ -11,19 +11,16 @@ const config = require("../../config");
  * 本层对应架构图中的 "意图识别层 (NLU)" + "任务路由"，让用户无感知：
  *   用户只负责提问，系统自动决定走哪条链路。
  *
- * 路由设计（裁剪存档版 intent-router，路由表收敛为三类）：
- *   - chat   普通对话（闲聊、写作、翻译、通用知识）→ 纯 LLM，不触发检索（快、省）
- *   - agent  多步/复合任务（规划、综合对比分析）→ 工具调度（见 P1 工具层）
- *   - rag    明确的校内知识或本地课程资料问答 → RAG 检索管道
+ * 路由设计：
+ *   - chat   普通对话（闲聊、写作、翻译、通用知识）→ 纯 LLM，不触发检索
+ *   - graph  可明确锚定的校园/课程词条或章节概念 → 图谱导航，未命中回退 Qdrant
+ *   - rag    校园事实、原文、精确条款或多文档证据 → 强制 Qdrant 全文检索
+ *   - agent  需要已注册只读工具协作的多轮问答 → 工具调度
  *
- * 关键原则（来自存档回退教训）：
- *   1. fastRoute 只保留"零误判"的高置信关键词规则，不做低置信正则硬路由
- *      （低置信正则误路由率高，会架空 LLM 决策，也是当初 Agent 回退的原因之一）。
- *   2. 只有明确命中校园/课程资料/文档检索词时才走 rag；
- *      其余普通问题默认走 chat，避免无关问题产生低质量检索和错误引用。
- *   3. LLM 分类默认关闭（INTENT_CLASSIFY_ENABLED=true 才启用），
- *      避免每条消息多一次 LLM 调用拖慢首包延迟（简历口径 SSE 首包 ~130ms 不回退）；
- *      fastRoute 零成本路由常开。
+ * 关键原则：
+ *   1. fastRoute 只保留高置信关键词规则，不做低置信正则硬路由。
+ *   2. 校园/课程知识默认走 graph；原文、精确事实和未锚定问题走 rag。
+ *   3. LLM 分类默认关闭；fastRoute 零成本路由常开，并覆盖四类路由。
  */
 
 // 意图类型与路由表收敛到 route-registry（唯一事实来源），
@@ -50,6 +47,9 @@ const KNOWLEDGE_PATTERNS = [
   /(计算机网络|计算机组成(?:原理)?|离散结构|面向对象编程|软件工程|数据结构|算法设计与分析|深度学习|机器学习|红黑树|前端.{0,6}面试题|codetop|python.{0,6}题库|rag系统|agent学习)/i,
 ];
 
+// 只有明确要求正文证据时才强制 rag；普通校园/课程知识交给 graph 先导航。
+const FULL_TEXT_PATTERN = /(原文|逐字|全文|完整.{0,6}(段落|目录|内容|文档)|第\s*\d+\s*页|第[一二三四五六七八九十百]+\s*页|页码|具体条款|表格|完整条款)/i;
+
 /**
  * 问候/感谢/告别模式（唯一事实来源）
  * fastRoute 用于零误判 chat 路由；ConversationOrchestrator 在意图路由关闭时
@@ -64,9 +64,10 @@ const GREETING_PATTERN = /^(你好|您好|嗨|哈喽|hello|hi|hey|在吗|早上�
 const CLASSIFICATION_PROMPT = `你是一个意图分类器。请分析用户的消息，返回 JSON 格式的分类结果。
 
 可能的意图类型：
-- knowledge_query: 明确涉及武汉理工校园事务、本地课程资料，或用户明确要求查询知识库/文档（如"学校食堂几点关门"、"奖学金怎么申请"、"数据结构复习重点"、"根据文档回答"）——需要检索校内知识库
+- graph_query: 能明确锚定到校园/课程词条、章节概念或别名的导航问题（如"进程与线程的区别"、"数据结构有哪些章节"）——先走图谱，未命中回退全文检索
+- knowledge_query: 需要正文事实、原文、精确措辞、页码、表格、完整段落或多文档联合证据（如"图书馆几点关门"、"学生手册第20页原文"）——直接全文检索
 - general_chat: 普通对话、写作、翻译、编程和通用知识（如"你好"、"今天天气怎么样"、"帮我写首诗"、"什么是闭包"）——不需要检索知识库
-- complex_task: 多步/复合任务（如"帮我制定一个期末复习计划"、"综合对比两个方案"、"规划考研时间线"）——需要多步规划与多个信息来源
+- complex_task: 明确需要已注册只读工具协作的多轮问答（如"查奖学金流程并结合我的偏好安排计划"）——仅因复杂或规划不足以选择
 
 规则：
 1. 只返回 JSON，不要其他内容
@@ -139,14 +140,25 @@ class IntentRouter {
       };
     }
 
-    if (KNOWLEDGE_PATTERNS.some((pattern) => pattern.test(lower))) {
+    if (FULL_TEXT_PATTERN.test(lower) && KNOWLEDGE_PATTERNS.some((pattern) => pattern.test(lower))) {
       return {
         intent: INTENT_TYPES.KNOWLEDGE_QUERY,
-        confidence: 0.85,
+        confidence: 0.9,
         params: {},
         route: "rag",
         tool: null,
-        reason: "关键词匹配：校园或本地知识库资料",
+        reason: "关键词匹配：明确原文/精确正文证据",
+      };
+    }
+
+    if (KNOWLEDGE_PATTERNS.some((pattern) => pattern.test(lower))) {
+      return {
+        intent: INTENT_TYPES.GRAPH_QUERY,
+        confidence: 0.8,
+        params: {},
+        route: "graph",
+        tool: null,
+        reason: "关键词匹配：校园/课程知识，图谱优先导航",
       };
     }
 

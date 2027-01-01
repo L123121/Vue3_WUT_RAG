@@ -35,14 +35,14 @@ const SKIP_DIR_PARTS = new Set(['__tests__', 'node_modules', 'dist', '.git']);
  * 新增超限文件应当拆分，而不是往这张表里加一行。
  */
 const BASELINE = new Map([
-  ['backend/src/services/knowledge/vector-store-qdrant.service.js', 724], // Qdrant 连接世代/融合/重建耦合，拆分需独立评估
-  ['backend/src/services/rag/rag.service.js', 663],                      // RAG 门面：已拆出 8 个子服务，剩余为编排与派发
+  ['backend/src/services/knowledge/vector-store-qdrant.service.js', 723], // Qdrant 连接世代/融合/写入批次；空库重建已拆到独立服务
+  ['backend/src/services/rag/rag.service.js', 634],                      // RAG 门面：检索编排已收敛到共享管道
   ['backend/src/services/agent/agent.service.js', 646],                  // Agent 工具循环 + 自省修复
-  ['backend/src/services/knowledge/document.service.js', 627],           // 入库清洗管线 + 索引编排
+  ['backend/src/services/knowledge/document.service.js', 574],           // 入库清洗管线 + 索引编排；删除/摘要/分页已拆出
   ['backend/src/services/memory/memory-store.service.js', 621],          // SQLite/Redis 双实现 KV 适配
   ['backend/src/services/knowledge/embedding.service.js', 575],          // ONNX 加载 + 三级降级
   ['backend/src/services/wiki/wiki.service.js', 549],                    // 词条治理 + 编译期互链（JSON 解析收敛后 573→549）
-  ['backend/src/services/rag/rag-retrieval.service.js', 549],            // 双路检索 + 融合 + 缓存
+  ['backend/src/services/rag/rag-retrieval.service.js', 550],            // 双路检索 + 融合 + 缓存
   ['backend/src/services/knowledge/file-parser.service.js', 548],        // 多格式解析 + 表格检测
   ['src/stores/conversation.store.js', 511],                             // 会话状态 + 持久化协调
 ]);

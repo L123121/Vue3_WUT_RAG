@@ -417,30 +417,15 @@ const uploadDocument = async (req, res, next) => {
 };
 
 const uploadMiddleware = upload.single('file');
-let reindexPromise = null;
-
 const reindexDocuments = async (req, res, next) => {
-  if (reindexPromise) return errorResponse(res, '已有重索引任务正在运行，请稍后再试', 409);
   const mode = req.body?.mode === 'incremental' ? 'incremental' : 'rebuild';
-  reindexPromise = (async () => {
-    const docs = await documentService._allDocs();
-    documentService._markCorpusChanged('reindex_start', 'all');
-    try {
-      const totalChunks = await documentService.indexingService.reindexAll(docs, { mode });
-      return { mode, documents: docs.length, totalChunks };
-    } finally {
-      // 重索引结束（成功或失败）再刷新一次版本，清掉重建窗口期内写入的候选缓存
-      documentService._markCorpusChanged('reindex_done', 'all');
-    }
-  })();
   try {
-    const result = await reindexPromise;
+    // 互斥与快照读取都收敛到 DocumentService，跨 API/Worker 与自动重建共用同一协调域。
+    const result = await documentService.reindexAll(null, { mode });
     successResponse(res, result, '重索引完成');
   } catch (error) {
     logEvent('error', 'document_reindex_failed', { mode, error: error.message, stack: error.stack });
     next(error);
-  } finally {
-    reindexPromise = null;
   }
 };
 

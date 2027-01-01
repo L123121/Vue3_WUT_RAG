@@ -3,6 +3,108 @@ import { describe, expect, it, vi } from 'vitest';
 const { ConversationOrchestrator } = require('../src/services/conversation/conversation-orchestrator.service');
 
 describe('ConversationOrchestrator', () => {
+  it('JEV graph 路由把图谱开关与决策元数据传给 RAG', async () => {
+    const ragService = {
+      chat: vi.fn(async () => ({ reply: '图谱回答', sources: [], model: 'graph' })),
+      async *chatStream() {
+        yield { type: 'retrieval', retrieval: { mode: 'graph_navigation' } };
+        yield { type: 'content', content: '图谱回答', done: false };
+        yield { type: 'content', content: '', done: true };
+      },
+    };
+    const decisionModel = {
+      mode: 'enforce',
+      enabled: true,
+      shouldEvaluate: vi.fn(() => true),
+      decideRoute: vi.fn(async () => ({
+        intent: 'graph_query',
+        route: 'graph',
+        confidence: 0.93,
+        decision: { provider: 'jev', status: 'success' },
+      })),
+    };
+    const orchestrator = new ConversationOrchestrator({
+      aiService: {},
+      ragService,
+      agentService: { enabled: false },
+      memoryService: { buildMemoryContext: vi.fn(async () => ''), saveChatMemory: vi.fn() },
+      decisionModel,
+      intentRoutingEnabled: true,
+    });
+    const context = { userId: 'u1', traceId: 'trace-graph' };
+
+    await orchestrator.chat('进程与线程的区别', [], context);
+    expect(ragService.chat).toHaveBeenCalledWith('进程与线程的区别', [], expect.objectContaining({
+      traceId: 'trace-graph',
+      route: 'graph',
+      graphGate: true,
+      graphRoute: expect.objectContaining({ provider: 'jev', intent: 'graph_query', confidence: 0.93 }),
+    }));
+    expect(JSON.stringify(ragService.chat.mock.calls[0][2].graphRoute)).toContain('jev');
+
+    const events = [];
+    for await (const event of orchestrator.chatStream('进程与线程的区别', [], context)) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'decision', decision: expect.objectContaining({ status: 'applied' }) }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'intent', intent: expect.objectContaining({ route: 'graph' }) }));
+    expect(events.some((event) => event.type === 'retrieval' && event.retrieval.mode === 'graph_navigation')).toBe(true);
+  });
+
+  it('JEV 失败时回退既有规则路由，不强制开启图谱', async () => {
+    const ragService = {
+      chat: vi.fn(async () => ({ reply: 'Qdrant 回答', sources: [], model: 'rag' })),
+    };
+    const decisionModel = {
+      mode: 'enforce',
+      enabled: true,
+      shouldEvaluate: vi.fn(() => true),
+      decideRoute: vi.fn(async () => { throw Object.assign(new Error('timeout'), { code: 'JEV_TIMEOUT' }); }),
+    };
+    const orchestrator = new ConversationOrchestrator({
+      aiService: {},
+      ragService,
+      agentService: { enabled: false },
+      memoryService: { buildMemoryContext: vi.fn(async () => ''), saveChatMemory: vi.fn() },
+      intentRouter: { route: vi.fn(async () => ({ intent: 'knowledge_query', route: 'rag', confidence: 0.9 })) },
+      decisionModel,
+      intentRoutingEnabled: true,
+    });
+    const context = { userId: 'u2' };
+
+    const result = await orchestrator.chat('图书馆几点开门', [], context);
+    expect(result.intent).toMatchObject({ route: 'rag', decision: { status: 'fallback', fallbackReason: 'JEV_TIMEOUT' } });
+    expect(ragService.chat).toHaveBeenCalledWith('图书馆几点开门', [], expect.objectContaining({
+      route: 'rag',
+      graphGate: false,
+    }));
+  });
+
+  it('JEV 选择 rag 时强制关闭图谱，原文问题不会被图谱 found 短路', async () => {
+    const ragService = { chat: vi.fn(async () => ({ reply: '原文回答', sources: [], model: 'rag' })) };
+    const orchestrator = new ConversationOrchestrator({
+      aiService: {},
+      ragService,
+      agentService: { enabled: false },
+      memoryService: { buildMemoryContext: vi.fn(async () => ''), saveChatMemory: vi.fn() },
+      decisionModel: {
+        mode: 'enforce',
+        enabled: true,
+        shouldEvaluate: () => true,
+        decideRoute: async () => ({
+          intent: 'knowledge_query', route: 'rag', confidence: 0.9,
+          decision: { provider: 'jev', status: 'success' },
+        }),
+      },
+      intentRoutingEnabled: true,
+    });
+
+    await orchestrator.chat('请给出学生手册第 20 页宿舍用电规定的原文', [], { userId: 'u3' });
+    expect(ragService.chat).toHaveBeenCalledWith(
+      '请给出学生手册第 20 页宿舍用电规定的原文',
+      [],
+      expect.objectContaining({ route: 'rag', graphGate: false }),
+    );
+  });
+
   it('读取持久记忆并作为 system history 注入 chat 链路', async () => {
     const aiService = {
       getCompletion: vi.fn(async (_message, history) => ({ content: history[1].content, model: 'test' })),

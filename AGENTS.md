@@ -8,9 +8,9 @@
 - **Embedding / Reranker**：本地 ONNX，`bge-small-zh-v1.5`（512d 稠密 + BM25 稀疏）+ `bge-reranker-base` cross-encoder；权重 dtype 按缓存中实际存在的变体解析（`utils/onnx-model-variant.js`）。除生成环节外 RAG 链路零模型 API 调用
 - **关系数据 / 键值**：MySQL 默认（用户/会话/任务/附件/反馈），知识库与记忆等键值走 SQLite；无 MySQL 时 `DATABASE_BACKEND=sqlite`（本地开发即用此档）
 - **LLM**：OpenAI 兼容 Provider 可切换，代码默认 `step-3.7-flash`；**本地开发实际走本机 Magpie 网关**（`http://127.0.0.1:3425/v1`，路由组 `group/flash-easy`）。阿里云 ECS 已到期，生产环境归零，当前只有本地验证环境（无 nginx，后端端口 3600）
-- **结构化决策**：JEV `NeoHorse-Jev-4B`（tokenrhythm.studio）参与 chat/rag/agent 路由，**默认开启**（只有显式 `JEV_DECISION_ENABLED=false` 才关；未配 Key 时自动空转回退基线）；本地 `.env` 用 `enforce`（JEV 优先决策，fastRoute 降为失败兜底，第 47 轮）
+- **结构化决策**：JEV `NeoHorse-Jev-4B`（tokenrhythm.studio）参与 chat/graph/rag/agent 路由，**默认开启**（只有显式 `JEV_DECISION_ENABLED=false` 才关；未配 Key 时自动空转回退基线）；本地 `.env` 用 `enforce`（JEV 优先决策，fastRoute 降为失败兜底，第 47 轮）
 - **OCR / 评测 / TTS**：Provider 各自独立绑定 —— OCR tokenrhythm `qwen3.8-flash`；评测 judge StepFun `step-3.5-flash` + 独立 Key；TTS StepFun `stepaudio-2.5-tts`
-- **语料口径**：`ragdata/` 中有 15 份文件自带 `source: 模拟数据（演示用）` 标注（虚构内容，非官方渠道），所有指标衡量的是**链路表现**而非校园信息真实性；评测语料清单 `scripts/rag-eval/corpus-manifest.json` 共 29 篇，本地知识库已对齐（29 篇 / 重建后约 7.6k chunks）
+- **语料口径**：`ragdata/` 中有 15 份文件自带 `source: 模拟数据（演示用）` 标注（虚构内容，非官方渠道），所有指标衡量的是**链路表现**而非校园信息真实性；评测语料清单 `scripts/rag-eval/corpus-manifest.json` 共 54 篇（含 2026-12-29 从 GitHub 补充的 25 篇：武理测控专业课/数模竞赛 7 篇 + 东南大学/南华大学/上海科技大学/湖南工程学院校园指南 18 篇，存于 `ragdata/github补充资料/`），本地知识库已对齐（54 篇；A/B 全量重建为 15,046 chunks）
 
 ## 整体架构
 
@@ -29,7 +29,7 @@ graph TB
         Orchestrator[ConversationOrchestrator<br/>路由 + 记忆注入 + Finalize 收敛]
         Agent[Agent 层<br/>fastRoute + JEV 决策 + L2 工具调度]
         Rag[RAG 层<br/>检索管道 + 生成 + grounding]
-        Services[93 个服务模块<br/>knowledge / rag / agent / llm / memory / wiki / campus / observability]
+        Services[按域组织的服务模块<br/>knowledge / rag / agent / llm / memory / wiki / campus / observability]
     end
 
     subgraph 基础设施
@@ -66,7 +66,11 @@ graph TB
 ```
 用户提问
   ↓ 意图路由（enforce 模式下 JEV 优先决策 → 失败/低置信回退 fastRoute → chat 兜底；shadow 模式仍 fastRoute 优先）
-  ↓ route=rag 才进入检索
+  ↓ route=chat / graph / rag / agent
+    ├─ chat   → 普通对话，不检索
+    ├─ graph  → 可锚定词条/章节概念导航；found 导航，未命中/异常回退 Qdrant
+    ├─ rag    → 正文事实/原文/精确条款/多文档证据，强制 Qdrant
+    └─ agent  → 已注册只读工具协作问答（不因复杂或多知识点就选择）
 查询变体扩展：原问题 + 多轮指代改写 + 跨文档实体分解（默认开）
              + HyDE / Step-Back（默认关，灰度）
   ↓
@@ -143,10 +147,11 @@ Markdown 表格 ≤5 数据行整表一个子块、大表按行切且每行带�
   ↓
   ConversationOrchestrator 统一编排 + 记忆 + Finalize 收敛：
   route=chat  → AiService 纯 LLM（注入完整记忆 system history）
+  route=graph → RagService 图谱优先（found 用导航上下文；未命中/异常回退 Qdrant）
   route=agent → AgentService L2 工具调度（不自动注入历史记忆，仅透传画像；
                 历史记忆由模型按需调 search_memory 拉取）
-  route=rag   → RagService 检索管道（Wiki/Qdrant 混合，Wiki stale 时自动排除；
-                可选 Agentic RAG 改写重检索阶段，AGENTIC_RAG_ENABLED 默认关）
+  route=rag   → RagService 直接 Qdrant 检索（明确原文/全文/精确细节；
+                Wiki stale 时自动排除，可选 Agentic RAG 默认关）
   Agent 失败 → 自动降级 RAG（并补回完整记忆注入）
   finally _finalizeTurn：正常/中断/异常统一落记忆 + conversation_turn_finalized 日志
   SSE 事件：intent / tool_call / tool_result / sources / content / grounding / usage / trace
@@ -186,7 +191,7 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
 ### 评测体系
 
 ```
-语料清单（corpus-manifest.json，29 篇）为唯一事实来源
+语料清单（corpus-manifest.json，54 篇）为唯一事实来源
   ├─ eval:corpus-check   → 清单 ↔ 知识库 ↔ 数据集三方对齐（偏差退出码 1）
   ├─ eval:corpus-reingest → 按清单重建确定性 ID 文档（演练 / --write / --prune）
   └─ docId = doc_<sha256(title\0category)[0:32]>（utils/doc-id.js，重入库 ID 稳定）
@@ -202,9 +207,9 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
 质量门禁：quality-gate.mjs / assert-quality-gate.mjs（基线比对，指标劣化超阈值告警/阻断）
 ```
 
-**当前本地基线（2026-12-19，语料对齐后首次有意义的评测）**：Recall **92.2%** / MRR 0.891 / nDCG@5 0.891 / HitRate 93.8%；
-学校概况类 48.5% → **86.4%**。历史生产最好成绩 97.4% / 0.977 / 0.970 / 100%（第 10 轮），
-差距主要在生成侧（4 个 generation_refusal 属规则判拒）与廉价 LLM 质量，检索层已修复到位。
+**当前本地基线（2026-12-29，54 篇语料 / full-coverage 32 题）**：Recall **92.2%** / MRR **0.906** / nDCG@5 **0.902** / HitRate **93.8%**；
+学校概况类 48.5% → **86.4%**。历史生产最好成绩 97.4% / 0.977 / 0.970 / 100%（第 10 轮）仅用于回溯，
+差距主要在生成侧与廉价 LLM 质量。完整口径见 `docs/EVALUATION.md`。
 
 ### 知识图谱（第 48 轮，2026-12-26）
 
@@ -225,7 +230,7 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
       闸门异常一律静默降级；KG_RAG_GATE=false 一键回退
 ```
 
-**实测边分布（26 篇真实语料，确定性层）⚠️ 未达设计目标**：
+**历史质量记录（26 篇真实语料，确定性层）⚠️ 尚未达到设计目标**：
 
 | 边类型 | 条数 | 占比 |
 |---|---|---|
@@ -236,11 +241,15 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
 
 方案红线是「MENTIONS 过半即退化为昂贵关键词索引」。当前确定性层 MENTIONS 48.1%、
 **可推理语义边为 0**——在 LLM 草稿被人工晋升之前，图谱实质仍是关键词索引。
-且方案实测「图谱 Recall 高但 MRR 仅 47.9%」，而闸门 found 时会替代 MRR 0.977 的 Qdrant 通路，
-**效果可能为负，尚未做背靠背 A/B 验证**。
+且方案实测「图谱 Recall 高但 MRR 仅 47.9%」，而闸门 found 时会替代 Qdrant 通路。
+2026-12-31 已完成 54 篇语料 / full-coverage 32 题背靠背评测：Graph Recall 87.5% vs Qdrant 90.6%，
+MRR 0.875 vs 0.906，nDCG@5 0.859 vs 0.890；唯一 found 样本 SE02 误锚到东南大学手册。
+**当前证据不支持图谱优于 Qdrant，非劣性判定失败**（详见 `docs/EVALUATION.md`）。
 
-> 待办（优先级高于继续加功能）：用现有 278 题评测集做闸门开/关 A/B；
-> 若 MRR 劣化则把 `KG_RAG_GATE` 默认改为 false，图谱先只作只读浏览页。
+> 2027-01-01 起按产品决策默认开启 `KG_RAG_GATE`（`false` 可显式回退）：JEV 增加 `graph` 路由，
+> 校园/课程知识优先图谱，明确原文/全文/精确细节走 `rag`；graph 未命中或异常自动回退 Qdrant。
+> 历史背靠背评测仍显示 Graph Recall 87.5% vs Qdrant 90.6%，非劣性失败；启用不代表质量已达标，
+> 需继续监控 found 误锚定与回退率。背靠背脚本为 `scripts/rag-eval/graph-gate-ab.cjs`。
 
 **刻意偏离方案之处**：方案 `not_found` 硬短路拒答，适用于「图谱=完整事实域」。
 校园图谱只覆盖词条与章节概念子集，硬拒会误杀「校训是什么」这类正文细节问题，
@@ -248,7 +257,7 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
 
 ## 涉及文件
 
-> 后端服务按域分目录（`backend/src/services/<域>/`，共 93 个模块）；下列路径省略该前缀。
+> 后端服务按域分目录（`backend/src/services/<域>/`）；下列路径省略该前缀。
 
 ### 前端核心
 - `src/views/AIChat.vue` — 主聊天页（直接用 conversation + message 两个 store）
@@ -280,7 +289,8 @@ worker 侧独立工具目录（检索已发布来源 / 读取原文 / 汇编摘�
 - `knowledge/embedding.service.js` + `embedding-sparse.service.js` — BGE-small-zh ONNX 稠密 + BM25 稀疏（idf/长度归一化、整数 key）
 - `knowledge/reranker.service.js` — BGE-reranker-base cross-encoder（分数全量 md5 缓存、fallback 标题降权）
 - `utils/onnx-model-variant.js` — 按缓存实际存在的权重文件解析 dtype，杜绝静默降级
-- `knowledge/document.service.js` — 入库单一入口（清洗 → 去重 → 索引 → 摘要索引表）；`doc-sanitizer` / `header-footer-cleaner` / `text-normalizer` 三道清洗
+- `knowledge/document.service.js` — 入库单一入口（清洗 → 去重 → 索引 → 摘要索引表）；add/delete/reindex 通过写协调层串行化，索引持锁到提交，revision 阻止迟到回写；`doc-sanitizer` / `header-footer-cleaner` / `text-normalizer` 三道清洗
+- `knowledge/document-write-coordinator.service.js` — 跨进程写协调（Redis 续租约或共享 SQLite sidecar 事务锁；未配置 Redis 时多实例必须共享 `<SQLITE_DB_PATH>.write-lock`）；去重检查、后台索引与全库重建共用同一协调域
 - `knowledge/file-upload.service.js` / `file-parser.service.js` / `file-parse.worker.js` — 上传白名单 + 拒绝原因、解析进 Worker（超时终止 + 主线程回退）
 - `rag/rag.service.js` — RAG 门面（chat drain / chatStream 事件编排 / localSearchChat / retrieve*）
 - `rag/rag-pipeline.service.js` — 管道编排：文档检查 → 多变体检索 → 可靠性判定 → 父段处理（聚合/rerank/截断/MMR/排序/组装）

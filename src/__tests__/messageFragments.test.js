@@ -177,6 +177,29 @@ describe('message fragments', () => {
     ]));
   });
 
+  it('同长度但 ID 不同时保留两侧消息并集，不按条数丢弃记录', () => {
+    const merged = mergeMessageLists(
+      [{ id: 'local-only', role: 'user', content: '本地独有消息' }],
+      [{ id: 'remote-only', role: 'model', content: '远端独有消息' }],
+    );
+
+    expect(merged.map((message) => message.id).sort()).toEqual(['local-only', 'remote-only']);
+    expect(merged.find((message) => message.id === 'local-only').content).toBe('本地独有消息');
+    expect(merged.find((message) => message.id === 'remote-only').content).toBe('远端独有消息');
+  });
+
+  it('主列表较长时也保留较短列表中的独有消息', () => {
+    const merged = mergeMessageLists(
+      [
+        { id: 'm1', role: 'user', content: '问题' },
+        { id: 'm2', role: 'model', content: '回答' },
+      ],
+      [{ id: 'm1', role: 'user', content: '问题' }],
+    );
+
+    expect(merged.map((message) => message.id)).toEqual(['m1', 'm2']);
+  });
+
   it('正文 fragment revision 按长度变化（流式每帧不重复全量哈希）', () => {
     const first = hydrateMessageFragments({ id: 'm-stream', role: 'model', content: 'abc' });
     const textFragment = () => first.fragments.find((fragment) => fragment.type === MESSAGE_FRAGMENT_TYPES.TEXT);

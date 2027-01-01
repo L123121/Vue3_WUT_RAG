@@ -27,7 +27,7 @@ const ragRetrieval = require('./rag-retrieval.service');
 const { buildFollowups } = require('./rag-followups.service');
 const ragPipeline = require('./rag-pipeline.service');
 const ragGeneration = require('./rag-generation.service');
-const { tryWikiPipeline, mergeWikiAndRagPipelines } = require('./rag-wiki-pipeline.service');
+const { tryWikiPipeline, mergeWikiAndRagPipelines, tryGraphAwarePipelines } = require('./rag-wiki-pipeline.service');
 const { tryGraphPipeline } = require('./rag-graph-gate.service');
 const { drainChat } = require('./rag-chat-drain.service');
 const { logEvent } = require('../observability/observability.service');
@@ -149,40 +149,24 @@ class RagService {
     const ownsTracer = !options.tracer;
     const totalStart = Date.now();
 
-    // 图谱三态闸门（2026-12-26）：found 时直接用图谱导航管道，跳过 Wiki/Qdrant；
-    // ambiguous 时把候选作为辅助；not_found/异常透明降级
-    const graphGate = await this._tryGraphPipeline(message, options);
-    const graphPipeline = graphGate && graphGate.state !== 'ambiguous' ? graphGate : null;
-    const graphAux = graphGate?.state === 'ambiguous' ? graphGate : null;
-
-    const wikiPipeline = graphPipeline ? null : await this._tryWikiPipeline(message, options);
-    const useWikiHybrid = wikiPipeline && this.wikiFirstHybridEnabled && options.wikiHybrid !== false;
-    const ragPipelineResult = !graphPipeline && (!wikiPipeline || useWikiHybrid)
-      ? await this._runRAGPipeline(message, history, { ...options, tracer })
-      : null;
-    let pipeline = useWikiHybrid
-      ? this._mergeWikiAndRagPipelines(wikiPipeline, ragPipelineResult, options.maxContextLength || this.maxContextLength)
-      : (graphPipeline || wikiPipeline || ragPipelineResult);
-
-    // ambiguous：把候选文档作为辅助来源拼入（消歧辅助，不改变主检索结论）
-    if (graphAux?.candidateDocs?.length && pipeline) {
-      const auxSources = graphAux.candidateDocs.slice(0, 2).map((doc) => ({
-        id: doc.docId,
-        docId: doc.docId,
-        title: doc.title,
-        category: doc.domain,
-        score: doc.weight * 0.5, // 辅助来源权重折半
-        sourceType: 'graph_aux',
-        graphConcept: doc.conceptName,
-      }));
-      pipeline = {
-        ...pipeline,
-        sources: [...(pipeline.sources || []), ...auxSources],
-        retrieval: {
-          ...(pipeline.retrieval || {}),
-          graphAmbiguous: graphAux.candidates.map((c) => c.name),
-        },
-      };
+    const { pipeline: selectedPipeline } = await tryGraphAwarePipelines(
+      this, message, history, options, tracer,
+    );
+    let pipeline = selectedPipeline;
+    if (pipeline?.graphGate?.state === "found") {
+      tracer.setRetrieval(pipeline.retrieval);
+      tracer.setOutcome({
+        usedRag: true,
+        usedParentChild: true,
+        sourceKind: pipeline.sourceKind,
+        graphState: "found",
+        graphAnchor: pipeline.graphGate.anchor || pipeline.retrieval?.anchor || null,
+        matchedDocs: pipeline.sources.length,
+        retrievedChunks: pipeline.topChunks.length,
+      });
+    } else if (options.route === "graph" || options.graphGate === true) {
+      if (pipeline?.retrieval?.graphFallback) tracer.markFallback(`graph_${pipeline.retrieval.graphFallback}`);
+      if (pipeline?.retrieval) tracer.setRetrieval(pipeline.retrieval);
     }
 
     if (!pipeline) {
@@ -371,9 +355,10 @@ class RagService {
     const events = [];
     const onEvent = (event) => events.push(event);
     let pipeline;
+    let graphPipeline;
 
     // chat() drain 时提取管线信息。includePipeline 仅 chat 内部传入，
-    // 公开流式端点不带该标志 → done 事件不携带管线负载，SSE 契约不变
+    // 公开流式端点不带此标志 → done 事件不携带管线负载，SSE 契约不变
     const pipelineMeta = () => options.includePipeline ? {
       context: pipeline.context,
       topChunks: pipeline.topChunks,
@@ -383,53 +368,37 @@ class RagService {
       fallbackReason: pipeline.fallbackReason || null,
     } : null;
 
-    const wikiPipeline = await this._tryWikiPipeline(message, options);
-    const useWikiHybrid = wikiPipeline && this.wikiFirstHybridEnabled && options.wikiHybrid !== false;
-    const ragPipelineResult = !wikiPipeline || useWikiHybrid
-      ? await this._runRAGPipeline(message, history, { ...options, tracer, onEvent })
-      : null;
-    pipeline = useWikiHybrid
-      ? this._mergeWikiAndRagPipelines(wikiPipeline, ragPipelineResult, options.maxContextLength || this.maxContextLength)
-      : (wikiPipeline || ragPipelineResult);
+    const selected = await tryGraphAwarePipelines(this, message, history, options, tracer, onEvent);
+    ({ pipeline, graphPipeline } = selected);
+    if (!pipeline) {
+      pipeline = {
+        context: '', sources: [], topChunks: [],
+        retrieval: { channels: [], hasResults: false },
+        questionType: null, rewrittenQuery: message,
+        hasReliableCandidates: false, fallbackReason: 'no_reliable_sources',
+      };
+    }
 
-    // 图谱三态闸门（2026-12-26）：放在 Wiki 之后、Qdrant 之前评估——
-    // found 时图谱导航管道直接替代 Wiki/Qdrant（图谱是更精确的导航源）；
-    // not_found/ambiguous 时保持 Wiki/Qdrant 结果，ambiguous 附候选辅助。
-    // 闸门任何异常都静默降级（与 tryWikiPipeline 同一模式：故障不拖垮对话主链路）
-    if (options.graphGate !== false) {
-      let graphGate = null;
-      try {
-        graphGate = await this._tryGraphPipeline(message, options);
-      } catch (error) {
-        const { logEvent } = require('../observability/observability.service');
-        logEvent('warn', 'rag_graph_gate_stream_failed', { error: error.message });
-        graphGate = null;
-      }
-      if (graphGate && graphGate.state !== 'ambiguous' && graphGate.hasReliableCandidates) {
-        pipeline = graphGate;
-        // 图谱命中的来源/检索事件优先于 Wiki 事件下发
-        yield { type: 'retrieval', retrieval: pipeline.retrieval, traceId: tracer.traceId, trace: tracer.toSummary() };
-        yield { type: 'sources', sources: pipeline.sources };
-      } else if (graphGate?.state === 'ambiguous' && graphGate.candidateDocs?.length && pipeline) {
-        const auxSources = graphGate.candidateDocs.slice(0, 2).map((doc) => ({
-          id: doc.docId,
-          docId: doc.docId,
-          title: doc.title,
-          category: doc.domain,
-          score: doc.weight * 0.5,
-          sourceType: 'graph_aux',
-          graphConcept: doc.conceptName,
-        }));
-        pipeline = {
-          ...pipeline,
-          sources: [...(pipeline.sources || []), ...auxSources],
-          retrieval: { ...(pipeline.retrieval || {}), graphAmbiguous: graphGate.candidates.map((c) => c.name) },
-        };
-      }
+    if (graphPipeline) {
+      tracer.setRetrieval(pipeline.retrieval);
+      tracer.setOutcome({
+        usedRag: true,
+        usedParentChild: true,
+        sourceKind: pipeline.sourceKind,
+        graphState: pipeline.graphGate?.state || "found",
+        graphAnchor: pipeline.graphGate?.anchor || pipeline.retrieval?.anchor || null,
+        matchedDocs: pipeline.sources.length,
+        retrievedChunks: pipeline.topChunks.length,
+      });
+      yield { type: "retrieval", retrieval: pipeline.retrieval, traceId: tracer.traceId, trace: tracer.toSummary() };
+      yield { type: "sources", sources: pipeline.sources };
+    } else if (options.route === "graph" || options.graphGate === true) {
+      if (pipeline.retrieval?.graphFallback) tracer.markFallback(`graph_${pipeline.retrieval.graphFallback}`);
+      tracer.setRetrieval(pipeline.retrieval);
     }
 
     // 图谱命中时已提前 yield retrieval/sources，这里不再重复；Wiki/hybrid 走原透传分支
-    if (pipeline.sourceKind === 'wiki' || pipeline.sourceKind === 'hybrid') {
+    if (!graphPipeline && (pipeline.sourceKind === 'wiki' || pipeline.sourceKind === 'hybrid')) {
       yield { type: 'retrieval', retrieval: pipeline.retrieval, traceId: tracer.traceId, trace: tracer.toSummary() };
       yield { type: 'sources', sources: pipeline.sources };
     }
@@ -454,6 +423,7 @@ class RagService {
           matchedDocs: pipeline.sources.length,
           retrievedChunks: pipeline.topChunks.length,
         });
+        if (graphPipeline) continue;
         if (pipeline.sourceKind === 'hybrid') continue;
         yield event;
       }
@@ -493,6 +463,7 @@ class RagService {
       pipelineMeta,
     });
   }
+
   _hasReliableCandidates(candidates) {
     return resultMapper.hasReliableCandidates(candidates, this.minSourceScore);
   }
